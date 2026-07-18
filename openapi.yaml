@@ -32,13 +32,6 @@ paths:
               properties:
                 public_ip: { type: string, format: ipv4 }
                 local_ip: { type: string, format: ipv4 }
-                id:
-                  type: integer
-                  format: int32
-                  description: >
-                    Optional. Only used by a replica applying a forwarded
-                    mutation with the primary's already-generated ID (FR-20).
-                    Callers should omit this.
       responses:
         "201":
           description: Created
@@ -62,7 +55,6 @@ paths:
               properties:
                 public_ip: { type: string, format: ipv4 }
                 local_ip: { type: string, format: ipv4 }
-                id: { type: integer, format: int32 }
       responses:
         "201":
           description: Created
@@ -92,7 +84,6 @@ paths:
                 local_ip: { type: string, format: ipv4 }
                 local_port: { type: integer, minimum: 0, maximum: 65535 }
                 proto: { type: string, enum: [tcp, udp, icmp, any] }
-                id: { type: integer, format: int32 }
       responses:
         "201":
           description: Created
@@ -392,10 +383,6 @@ components:
         force:
           type: boolean
           description: override the redundancy check
-        id:
-          type: integer
-          format: int32
-          description: replica-only, see /assign/host-block
 
     ACLEntry:
       type: object

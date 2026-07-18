@@ -45,9 +45,14 @@ func (s *Server) Handler() http.Handler {
 
 // replicate forwards a mutation to configured peers, unless this request
 // is itself the result of a replication forward (FR-21: no re-forwarding).
-// It returns a non-nil error only in strict mode, when a peer rejected or
-// failed to apply the operation — the caller maps that to 502.
-func (s *Server) replicate(r *http.Request, method, path string, body any) error {
+// assignedID is 0 for operations with no generated ID (deassign already
+// carries its target id in the body; rate-limit/logging have none); for
+// create operations it's the ID the primary just generated, forwarded as
+// a header (see replication.Operation.AssignedID) rather than a body
+// field — callers never send or see an "id" in the request, only in the
+// response. Returns a non-nil error only in strict mode, when a peer
+// rejected or failed to apply the operation — the caller maps that to 502.
+func (s *Server) replicate(r *http.Request, method, path string, body any, assignedID int32) error {
 	if replication.IsReplicated(r.Header) {
 		return nil
 	}
@@ -56,11 +61,23 @@ func (s *Server) replicate(r *http.Request, method, path string, body any) error
 		return err
 	}
 	return s.repl.Push(replication.Operation{
-		Method:    method,
-		Path:      path,
-		Body:      buf,
-		SessionID: r.Header.Get(replication.SessionHeader),
+		Method:     method,
+		Path:       path,
+		Body:       buf,
+		SessionID:  r.Header.Get(replication.SessionHeader),
+		AssignedID: assignedID,
 	})
+}
+
+// replicaAssignedID returns the ID to apply for a create operation: the
+// header-carried ID if this request arrived via replication (FR-20), or 0
+// to let the Manager mint a fresh one for a normal caller.
+func replicaAssignedID(r *http.Request) int32 {
+	if !replication.IsReplicated(r.Header) {
+		return 0
+	}
+	id, _ := replication.AssignedIDFromHeader(r.Header)
+	return id
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -75,7 +92,6 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 // --- Assignment ---
 
 type assignHostRequest struct {
-	ID       int32  `json:"id,omitempty"`
 	PublicIP string `json:"public_ip"`
 	LocalIP  string `json:"local_ip"`
 }
@@ -85,13 +101,12 @@ func (s *Server) handleAssignHostBlock(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, err := s.mgr.AssignHostBlockWithID(req.ID, req.PublicIP, req.LocalIP)
+	id, err := s.mgr.AssignHostBlockWithID(replicaAssignedID(r), req.PublicIP, req.LocalIP)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	req.ID = id
-	if err := s.replicate(r, "POST", "/api/v1/assign/host-block", req); err != nil {
+	if err := s.replicate(r, "POST", "/api/v1/assign/host-block", req, id); err != nil {
 		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 		return
 	}
@@ -103,13 +118,12 @@ func (s *Server) handleAssignHostPassthru(w http.ResponseWriter, r *http.Request
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, err := s.mgr.AssignHostPassthruWithID(req.ID, req.PublicIP, req.LocalIP)
+	id, err := s.mgr.AssignHostPassthruWithID(replicaAssignedID(r), req.PublicIP, req.LocalIP)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	req.ID = id
-	if err := s.replicate(r, "POST", "/api/v1/assign/host-passthru", req); err != nil {
+	if err := s.replicate(r, "POST", "/api/v1/assign/host-passthru", req, id); err != nil {
 		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 		return
 	}
@@ -117,7 +131,6 @@ func (s *Server) handleAssignHostPassthru(w http.ResponseWriter, r *http.Request
 }
 
 type assignPortRequest struct {
-	ID         int32  `json:"id,omitempty"`
 	PublicIP   string `json:"public_ip"`
 	PublicPort int    `json:"public_port"`
 	LocalIP    string `json:"local_ip"`
@@ -130,13 +143,12 @@ func (s *Server) handleAssignPort(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, err := s.mgr.AssignPortWithID(req.ID, req.PublicIP, req.PublicPort, req.LocalIP, req.LocalPort, req.Proto)
+	id, err := s.mgr.AssignPortWithID(replicaAssignedID(r), req.PublicIP, req.PublicPort, req.LocalIP, req.LocalPort, req.Proto)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	req.ID = id
-	if err := s.replicate(r, "POST", "/api/v1/assign/port", req); err != nil {
+	if err := s.replicate(r, "POST", "/api/v1/assign/port", req, id); err != nil {
 		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 		return
 	}
@@ -159,7 +171,7 @@ func (s *Server) handleDeassign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if err := s.replicate(r, "POST", "/api/v1/deassign", req); err != nil {
+	if err := s.replicate(r, "POST", "/api/v1/deassign", req, 0); err != nil {
 		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 		return
 	}
@@ -169,7 +181,6 @@ func (s *Server) handleDeassign(w http.ResponseWriter, r *http.Request) {
 // --- Firewall policy ---
 
 type aclRequest struct {
-	ID       int32  `json:"id,omitempty"`
 	PublicIP string `json:"public_ip"`
 	SourceIP string `json:"source_ip"`
 	Port     int    `json:"port"`
@@ -181,13 +192,12 @@ func (s *Server) handleWhitelist(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, err := s.mgr.WhitelistWithID(req.ID, req.PublicIP, req.SourceIP, req.Port, req.Force)
+	id, err := s.mgr.WhitelistWithID(replicaAssignedID(r), req.PublicIP, req.SourceIP, req.Port, req.Force)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	req.ID = id
-	if err := s.replicate(r, "POST", "/api/v1/firewall/whitelist", req); err != nil {
+	if err := s.replicate(r, "POST", "/api/v1/firewall/whitelist", req, id); err != nil {
 		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 		return
 	}
@@ -199,13 +209,12 @@ func (s *Server) handleBlacklist(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, err := s.mgr.BlacklistWithID(req.ID, req.PublicIP, req.SourceIP, req.Port, req.Force)
+	id, err := s.mgr.BlacklistWithID(replicaAssignedID(r), req.PublicIP, req.SourceIP, req.Port, req.Force)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	req.ID = id
-	if err := s.replicate(r, "POST", "/api/v1/firewall/blacklist", req); err != nil {
+	if err := s.replicate(r, "POST", "/api/v1/firewall/blacklist", req, id); err != nil {
 		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 		return
 	}
@@ -254,7 +263,7 @@ func (s *Server) handleSetRateLimit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if err := s.replicate(r, "POST", "/api/v1/rate-limit", req); err != nil {
+	if err := s.replicate(r, "POST", "/api/v1/rate-limit", req, 0); err != nil {
 		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 		return
 	}
@@ -275,7 +284,7 @@ func (s *Server) handleEnableLogging(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if err := s.replicate(r, "POST", "/api/v1/logging", req); err != nil {
+	if err := s.replicate(r, "POST", "/api/v1/logging", req, 0); err != nil {
 		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 		return
 	}

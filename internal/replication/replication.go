@@ -11,12 +11,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
 
 const replicatedFromHeader = "X-Replicated-From"
 const sessionHeader = "X-Session-Id"
+const assignedIDHeader = "X-Assigned-Id"
 
 // Operation is one mutating call to replay on a peer, verbatim.
 type Operation struct {
@@ -24,6 +26,13 @@ type Operation struct {
 	Path      string `json:"path"`
 	Body      []byte `json:"body"`
 	SessionID string `json:"session_id"`
+	// AssignedID is set for create operations (assign/whitelist/blacklist):
+	// the ID the primary already generated, sent as a header rather than a
+	// body field so the public request schema never has to mention "id" —
+	// callers never supply one, nftool always generates it (FR-20 only
+	// needs the replica to apply the *same* ID, which is an internal
+	// primary<->replica concern, not a caller-facing one).
+	AssignedID int32 `json:"assigned_id,omitempty"`
 }
 
 type PendingEntry struct {
@@ -130,6 +139,9 @@ func (r *replicator) send(peer string, op Operation) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(sessionHeader, op.SessionID)
 	req.Header.Set(replicatedFromHeader, r.cfg.NodeID)
+	if op.AssignedID != 0 {
+		req.Header.Set(assignedIDHeader, strconv.Itoa(int(op.AssignedID)))
+	}
 
 	resp, err := r.cfg.HTTPClient.Do(req)
 	if err != nil {
@@ -192,6 +204,21 @@ func (r *replicator) Resync(peer string) error {
 // replication forward (FR-21: a replica must not re-forward it again).
 func IsReplicated(h http.Header) bool {
 	return h.Get(replicatedFromHeader) != ""
+}
+
+// AssignedIDFromHeader extracts the primary-generated ID from a replicated
+// create request, if present (0, false otherwise). Only meaningful when
+// IsReplicated(h) is true — a normal caller never sets this header.
+func AssignedIDFromHeader(h http.Header) (int32, bool) {
+	v := h.Get(assignedIDHeader)
+	if v == "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, false
+	}
+	return int32(n), true
 }
 
 const SessionHeader = sessionHeader

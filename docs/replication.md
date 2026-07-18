@@ -15,6 +15,11 @@ const SessionHeader = sessionHeader
 
 FUNCTIONS
 
+func AssignedIDFromHeader(h http.Header) (int32, bool)
+    AssignedIDFromHeader extracts the primary-generated ID from a replicated
+    create request, if present (0, false otherwise). Only meaningful when
+    IsReplicated(h) is true — a normal caller never sets this header.
+
 func IsReplicated(h http.Header) bool
     IsReplicated reports whether an incoming request already went through a
     replication forward (FR-21: a replica must not re-forward it again).
@@ -41,6 +46,13 @@ type Operation struct {
 	Path      string `json:"path"`
 	Body      []byte `json:"body"`
 	SessionID string `json:"session_id"`
+	// AssignedID is set for create operations (assign/whitelist/blacklist):
+	// the ID the primary already generated, sent as a header rather than a
+	// body field so the public request schema never has to mention "id" —
+	// callers never supply one, nftool always generates it (FR-20 only
+	// needs the replica to apply the *same* ID, which is an internal
+	// primary<->replica concern, not a caller-facing one).
+	AssignedID int32 `json:"assigned_id,omitempty"`
 }
     Operation is one mutating call to replay on a peer, verbatim.
 
