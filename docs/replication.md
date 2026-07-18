@@ -1,0 +1,66 @@
+# equnix.asia/nftool/internal/replication
+
+```text
+package replication // import "equnix.asia/nftool/internal/replication"
+
+Package replication forwards every mutating nftool API call to configured
+"mainwall" peer node(s), so both stay in sync (brief §10). The HTTP layer
+decides *what* to forward (method/path/body/session); this package only decides
+*how*: synchronously (strict) or fire-and-forget with bounded retry (eventual,
+the recommended default).
+
+CONSTANTS
+
+const SessionHeader = sessionHeader
+
+FUNCTIONS
+
+func IsReplicated(h http.Header) bool
+    IsReplicated reports whether an incoming request already went through a
+    replication forward (FR-21: a replica must not re-forward it again).
+
+
+TYPES
+
+type Config struct {
+	Peers      []string
+	Mode       Mode
+	NodeID     string // sent as X-Replicated-From, so the peer won't re-forward
+	MaxRetries int
+	HTTPClient *http.Client
+}
+
+type Mode string
+
+const (
+	ModeEventual Mode = "eventual"
+	ModeStrict   Mode = "strict"
+)
+type Operation struct {
+	Method    string `json:"method"`
+	Path      string `json:"path"`
+	Body      []byte `json:"body"`
+	SessionID string `json:"session_id"`
+}
+    Operation is one mutating call to replay on a peer, verbatim.
+
+type PendingEntry struct {
+	Peer      string    `json:"peer"`
+	Op        Operation `json:"op"`
+	Attempts  int       `json:"attempts"`
+	LastError string    `json:"last_error,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type Replicator interface {
+	Push(op Operation) error
+	ListPending() []PendingEntry
+	Resync(peer string) error
+}
+    Replicator forwards an Operation to every configured peer. Push never blocks
+    the caller in eventual mode; it returns an error in strict mode if any peer
+    failed, which the HTTP layer maps to 502.
+
+func New(cfg Config) Replicator
+
+```

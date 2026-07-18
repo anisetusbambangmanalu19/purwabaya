@@ -1,0 +1,184 @@
+# nftool
+
+Public-IP NAT & per-public-IP firewall gateway on top of Linux **nftables**.
+Manages NAT (host-dedicated or per-port) and default-deny firewall policy
+per public IP, exposed as both a CLI and an HTTP JSON API for an external
+orchestrator (e.g. "Caraka Cloud").
+
+## Architecture in one paragraph
+
+There is no database. The live kernel `nf_tables` ruleset *is* the only
+state nftool has. Every mutation (assign, whitelist, rate-limit, ...)
+reads the current ruleset back (`nft -j list table`), decoding small
+metadata packed into each rule's `comment` field (ID, type, proto,
+created-at — capped at 128 bytes by the kernel, so only what can't be
+recovered from the rule's own match/verdict expressions is stored there),
+mutates that in-memory model, re-renders the *entire* desired ruleset as
+an `nft(8)` script, and reloads it atomically via `nft -f -`. See
+[internal/nftx](internal/nftx) for the render/load engine and
+[docs/nftx.md](docs/nftx.md) for the generated package doc.
+
+```
+Caller (CLI or HTTP) -> Manager (validation, cascade/redundancy rules)
+                       -> nftx.LoadState()   (nft -j list table, read comments back)
+                       -> mutate in memory
+                       -> nftx.Render()      (build full nft(8) script)
+                       -> nftx.Apply()       (nft -f -, atomic reload)
+```
+
+## Requirements
+
+- Linux with `nf_tables` support, running as root / `CAP_NET_ADMIN`.
+- Go 1.25+.
+- The `nft` binary (nftables package) on `PATH`.
+- No other dependencies — the module has zero external Go packages.
+
+## Build
+
+```sh
+make build       # -> ./nftool
+make test        # unit-level (skips anything needing root)
+make test-root   # full test suite, including real-kernel integration tests
+make smoke       # end-to-end acceptance test (see below)
+make docs        # regenerate docs/*.md from Go doc comments
+```
+
+## CLI
+
+Every HTTP API function has a 1:1 CLI subcommand, useful for manual testing
+independent of the HTTP layer:
+
+```sh
+sudo ./nftool assign-host-block --public-ip 203.0.113.10 --local-ip 10.0.0.10
+sudo ./nftool assign-host-passthru --public-ip 203.0.113.20 --local-ip 10.0.0.20
+sudo ./nftool assign-port --public-ip 203.0.113.30 --public-port 8080 \
+    --local-ip 10.0.0.30 --local-port 80 --proto tcp
+sudo ./nftool whitelist --public-ip 203.0.113.10 --source-ip 198.51.100.5
+sudo ./nftool blacklist --public-ip 203.0.113.20 --source-ip 198.51.100.9
+sudo ./nftool firewall-list --public-ip 203.0.113.10
+sudo ./nftool assigned
+sudo ./nftool rate-limit --public-ip 203.0.113.10 --rate 500 --burst 100
+sudo ./nftool logging --public-ip 203.0.113.10 --enabled true
+sudo ./nftool deassign --id <id>
+```
+
+All commands print JSON to stdout; errors print `{"error","code"}` to
+stdout and exit 1. `nftool -h` lists every flag.
+
+## HTTP API
+
+```sh
+sudo ./nftool serve --addr :8080 \
+    --replicas http://mainwall-2:8080 --mode eventual --node-id primary
+```
+
+Full route list, request/response schemas, and error codes are in
+[openapi.yaml](openapi.yaml) (OpenAPI 3.0). Summary:
+
+| Method & path | Purpose |
+|---|---|
+| `POST /api/v1/assign/host-block` | full-host NAT, default-block |
+| `POST /api/v1/assign/host-passthru` | full-host NAT, default-open |
+| `POST /api/v1/assign/port` | single port/proto mapping, auto-whitelisted |
+| `POST /api/v1/deassign` | remove by ID, cascades per §2 rules |
+| `POST /api/v1/firewall/whitelist` / `/blacklist` | firewall exceptions |
+| `GET /api/v1/firewall?public_ip=...` | list exceptions for one IP |
+| `GET /api/v1/assigned` | list every managed IP + mode + settings |
+| `POST /api/v1/rate-limit` | volumetric rate limit per IP |
+| `POST /api/v1/logging` | drop-only logging on/off per IP |
+| `POST /api/v1/session` | mint an opaque session id (convenience) |
+| `GET /api/v1/sync-status` / `POST /api/v1/resync` | replication recovery |
+
+### Session header (not authentication)
+
+Every request must carry `X-Session-Id: <opaque string>`; a missing/empty
+header is rejected with `400`. **This is presence-only** — nftool does not
+verify who holds that session id. It exists purely for audit ("which
+session did X"), matching every mutation. Real access control is
+network-level.
+
+### Deployment note — read before exposing this anywhere
+
+Because there is no identity verification behind `X-Session-Id`, **this
+API must only be reachable from the private network segment the
+orchestrator (Caraka Cloud) runs in.** Do not expose it publicly, and do
+not treat the session header as a substitute for authentication. If
+stronger guarantees are needed later (mTLS between the orchestrator and
+this service), add that as a layer in front of this API — it is additive,
+not a change to the business logic.
+
+### Replication ("mainwall")
+
+Every mutating call is forwarded to configured peers after applying
+locally, using the same ID the primary generated (so both nodes agree on
+IDs — see the optional `id` field in the OpenAPI request schemas). A
+replica does not re-forward a request it received via replication
+(`X-Replicated-From` header, loop prevention).
+
+- **Eventual (default)**: primary replies immediately; the replica push
+  retries in the background with a bounded attempt count. Failures show up
+  in `GET /api/v1/sync-status`; `POST /api/v1/resync {"replica": "..."}`
+  retries them.
+- **Strict**: the primary's response only succeeds once the replica also
+  confirms. An outage on the replica blocks the primary too — pick this
+  only if that trade-off is acceptable.
+
+Resync is a retry of currently-pending operations, not a full state
+diff/reconciliation — the assign/whitelist/etc. endpoints reject
+re-creating something that already exists, so a replica that's been down
+long enough to fully diverge should be rebuilt from scratch rather than
+resynced.
+
+## nftables layout
+
+```
+table ip nftool_nat {
+    chain prerouting  { type nat hook prerouting  priority -100; }  # DNAT
+    chain postrouting { type nat hook postrouting priority  100; }  # SNAT
+}
+table ip nftool_filter {
+    set managed_ips { type ipv4_addr; }
+    chain inbound {
+        type filter hook prerouting priority -110;   # BEFORE dstnat (-100)
+        # per IP: rate-limit drop -> blacklist drop -> accept-all -> whitelist accept
+        ip daddr @managed_ips drop                   # final, silent
+    }
+}
+```
+
+The filter chain runs at `-110`, before DNAT's `-100`, so every allow/drop
+decision is made against the real public IP — not the post-NAT local
+address. See [internal/nftx/render.go](internal/nftx/render.go) for the
+exact rule text per case (host block/passthru, per-port tcp/udp/icmp/any).
+
+## Known v1 limitations
+
+- IPv4 only.
+- One public IP is either host-dedicated (block/passthru) *or* a set of
+  port assignments — never both at once.
+- Rules are in-memory to the kernel only; they do not survive a reboot
+  natively. If you want that, have your init system re-run the CLI's
+  assign calls at boot, or point `/etc/nftables.conf`'s `include` at a
+  snapshot — nftool itself doesn't manage persistence across reboots.
+- Rate-limit is a blunt volumetric guard (`limit rate over N/second burst
+  M`), not per-source-IP or adaptive.
+- Logging only records dropped packets (rate-limit or blacklist drops),
+  never accepted traffic — deep inspection is out of scope, delegate to a
+  reverse proxy downstream.
+
+## Testing against the real kernel
+
+`internal/manager/manager_integration_test.go` drives the real `nf_tables`
+subsystem (not a mock) and needs root:
+
+```sh
+make test-root
+```
+
+`scripts/smoke_test.sh` is the full acceptance test: a CLI-driven
+assign/whitelist/port/cascade flow, then a genuine two-node HTTP
+primary/replica test using network namespaces (nf_tables state is
+per-netns, so that's the only way to get two independent "nodes" without
+two machines) — confirming a mutation made on the primary shows up on the
+replica with the identical ID and that the replica doesn't loop the
+forward. Run via `make smoke`.

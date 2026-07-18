@@ -1,0 +1,70 @@
+# equnix.asia/nftool/internal/nftx
+
+```text
+package nftx // import "equnix.asia/nftool/internal/nftx"
+
+Package nftx renders nftool's desired state (assignments, ACL entries,
+per-IP settings) into an nft(8) script, and applies it to the live ruleset via
+`nft -f -`. There is no separate database: the live kernel ruleset itself is
+the only source of truth. App-level metadata that can't be reconstructed from
+a rule's own match/verdict expressions (ID, created_at, assignment type/proto,
+ACL action/auto-created) is packed into that rule's nft `comment` field (capped
+at 128 bytes by the kernel), and read back by LoadState via `nft -j list table`.
+Every mutation re-renders the *entire* nftool_nat/nftool_filter tables from
+scratch and reloads them atomically, so there is never partial or inconsistent
+state to reason about.
+
+CONSTANTS
+
+const (
+	NatTable    = "nftool_nat"
+	FilterTable = "nftool_filter"
+	ManagedSet  = "managed_ips"
+)
+
+FUNCTIONS
+
+func Apply(script string) error
+    Apply feeds an nft(8) script to `nft -f -` (read from stdin), which loads it
+    as a single atomic transaction: either the whole script applies, or none of
+    it does. Requires CAP_NET_ADMIN (root).
+
+func DeleteTables() error
+    DeleteTables removes both nftool tables entirely (used for a clean teardown
+    / test reset). Ignores "no such file" errors so it's safe to call when the
+    tables don't exist yet.
+
+func ListRuleset() (string, error)
+    ListRuleset returns `nft list ruleset` output, for debugging/verification.
+
+func NextID(st State) int32
+    NextID returns the next auto-increment ID for a State: one past the highest
+    ID currently present across Assignments and ACL entries (shared sequence,
+    per brief BR-01 — "uniform for all kinds of entry"). Since there's no
+    database, the current ruleset itself is the only place an ID sequence can
+    live, so a fresh ID is always derived by scanning it rather than from a
+    clock or in-process counter (which can't survive/coordinate across the
+    separate processes a CLI invocation spawns).
+
+func Render(st State) (string, error)
+    Render builds the full nft(8) script for both tables. It re-validates every
+    field that ends up embedded in the script text (IPs, ports, proto) even
+    though callers should already have validated them — this is the last line of
+    defense against script injection before the text is fed to `nft -f` as root.
+
+
+TYPES
+
+type State struct {
+	Assignments []model.Assignment
+	ACL         []model.ACLEntry
+	Settings    []model.IPSettings
+}
+    State is everything the renderer needs to produce the full desired ruleset.
+    Callers pass the complete, current contents of the store.
+
+func LoadState() (State, error)
+    LoadState reconstructs the full desired-state model by reading back the live
+    kernel ruleset: it is the only "database" nftool has.
+
+```

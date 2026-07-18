@@ -1,0 +1,339 @@
+// Package nftx renders nftool's desired state (assignments, ACL entries,
+// per-IP settings) into an nft(8) script, and applies it to the live
+// ruleset via `nft -f -`. There is no separate database: the live kernel
+// ruleset itself is the only source of truth. App-level metadata that
+// can't be reconstructed from a rule's own match/verdict expressions (ID,
+// created_at, assignment type/proto, ACL action/auto-created) is packed
+// into that rule's nft `comment` field (capped at 128 bytes by the
+// kernel), and read back by LoadState via `nft -j list table`. Every
+// mutation re-renders the *entire* nftool_nat/nftool_filter tables from
+// scratch and reloads them atomically, so there is never partial or
+// inconsistent state to reason about.
+package nftx
+
+import (
+	"fmt"
+	"net"
+	"sort"
+	"strings"
+
+	"equnix.asia/nftool/internal/model"
+)
+
+const (
+	NatTable    = "nftool_nat"
+	FilterTable = "nftool_filter"
+	ManagedSet  = "managed_ips"
+)
+
+// State is everything the renderer needs to produce the full desired
+// ruleset. Callers pass the complete, current contents of the store.
+type State struct {
+	Assignments []model.Assignment
+	ACL         []model.ACLEntry
+	Settings    []model.IPSettings
+}
+
+// Render builds the full nft(8) script for both tables. It re-validates
+// every field that ends up embedded in the script text (IPs, ports, proto)
+// even though callers should already have validated them — this is the
+// last line of defense against script injection before the text is fed to
+// `nft -f` as root.
+func Render(st State) (string, error) {
+	byIP := map[string][]model.Assignment{}
+	for _, a := range st.Assignments {
+		if err := validateAssignment(a); err != nil {
+			return "", err
+		}
+		byIP[a.PublicIP] = append(byIP[a.PublicIP], a)
+	}
+
+	aclByIP := map[string][]model.ACLEntry{}
+	for _, e := range st.ACL {
+		if err := validateACL(e); err != nil {
+			return "", err
+		}
+		aclByIP[e.PublicIP] = append(aclByIP[e.PublicIP], e)
+	}
+
+	settingsByIP := map[string]model.IPSettings{}
+	for _, s := range st.Settings {
+		if err := validateIP(s.PublicIP); err != nil {
+			return "", err
+		}
+		settingsByIP[s.PublicIP] = s
+	}
+
+	var ips []string
+	for ip := range byIP {
+		ips = append(ips, ip)
+	}
+	sort.Strings(ips)
+
+	var b strings.Builder
+
+	b.WriteString("add table ip " + NatTable + "\n")
+	b.WriteString("add table ip " + FilterTable + "\n")
+	b.WriteString("add set ip " + FilterTable + " " + ManagedSet + " { type ipv4_addr ; }\n")
+	b.WriteString("flush table ip " + NatTable + "\n")
+	b.WriteString("flush table ip " + FilterTable + "\n")
+	// `flush table` clears rules/chains but NOT set element contents, so
+	// the managed_ips set needs an explicit flush or stale IPs survive a
+	// full cascade deassign.
+	b.WriteString("flush set ip " + FilterTable + " " + ManagedSet + "\n\n")
+
+	// --- NAT table: DNAT (prerouting) + SNAT (postrouting) ---
+	b.WriteString("table ip " + NatTable + " {\n")
+	b.WriteString("\tchain prerouting {\n")
+	b.WriteString("\t\ttype nat hook prerouting priority -100;\n")
+	for _, ip := range ips {
+		assignments := append([]model.Assignment(nil), byIP[ip]...)
+		sort.Slice(assignments, func(i, j int) bool { return assignments[i].ID < assignments[j].ID })
+		for _, a := range assignments {
+			line, err := dnatRule(a)
+			if err != nil {
+				return "", err
+			}
+			b.WriteString("\t\t" + line + "\n")
+		}
+	}
+	b.WriteString("\t}\n\n")
+
+	b.WriteString("\tchain postrouting {\n")
+	b.WriteString("\t\ttype nat hook postrouting priority 100;\n")
+	for _, ip := range ips {
+		assignments := append([]model.Assignment(nil), byIP[ip]...)
+		sort.Slice(assignments, func(i, j int) bool { return assignments[i].ID < assignments[j].ID })
+		for _, a := range assignments {
+			line, err := snatRule(a)
+			if err != nil {
+				return "", err
+			}
+			b.WriteString("\t\t" + line + "\n")
+		}
+	}
+	b.WriteString("\t}\n")
+	b.WriteString("}\n\n")
+
+	// --- Filter table: managed_ips set + inbound chain ---
+	b.WriteString("table ip " + FilterTable + " {\n")
+	b.WriteString("\tset " + ManagedSet + " {\n")
+	b.WriteString("\t\ttype ipv4_addr\n")
+	if len(ips) > 0 {
+		b.WriteString("\t\telements = { " + strings.Join(ips, ", ") + " }\n")
+	}
+	b.WriteString("\t}\n\n")
+
+	b.WriteString("\tchain inbound {\n")
+	b.WriteString("\t\ttype filter hook prerouting priority -110;\n")
+
+	for _, ip := range ips {
+		settings := settingsByIP[ip] // zero value if absent: no rate limit, logging off
+		acl := append([]model.ACLEntry(nil), aclByIP[ip]...)
+		sort.Slice(acl, func(i, j int) bool { return acl[i].ID < acl[j].ID })
+		assignments := append([]model.Assignment(nil), byIP[ip]...)
+		sort.Slice(assignments, func(i, j int) bool { return assignments[i].ID < assignments[j].ID })
+
+		b.WriteString(fmt.Sprintf("\t\t# --- %s ---\n", ip))
+
+		// 1. rate-limit drop
+		if settings.RateLimitPPS > 0 {
+			line := fmt.Sprintf("ip daddr %s limit rate over %d/second burst %d packets",
+				ip, settings.RateLimitPPS, settings.RateBurst)
+			if settings.LoggingOn {
+				line += fmt.Sprintf(" log prefix \"nftool:%s: \"", ip)
+			}
+			line += " drop"
+			b.WriteString("\t\t" + line + "\n")
+		}
+
+		// 2. blacklist entries (drop)
+		for _, e := range acl {
+			if e.Action != model.ACLBlacklist {
+				continue
+			}
+			comment := encodeACLComment(e.ID, e.CreatedAt, e.Action, e.AutoCreated)
+			for _, portMatch := range portMatches(e.Port) {
+				line := "ip daddr " + ip + matchSource(e.SourceIP) + portMatch
+				if settings.LoggingOn {
+					line += fmt.Sprintf(" log prefix \"nftool:%s: \"", ip)
+				}
+				line += fmt.Sprintf(" drop comment %q", comment)
+				b.WriteString("\t\t" + line + "\n")
+			}
+		}
+
+		// 3. accept-all: host_passthru (whole IP) or per-port auto-whitelist
+		for _, a := range assignments {
+			switch a.Type {
+			case model.TypeHostPassthru:
+				b.WriteString("\t\tip daddr " + ip + " accept\n")
+			case model.TypePort:
+				line := "ip daddr " + ip + protoMatch(a.Proto, a.PublicPort) + " accept"
+				b.WriteString("\t\t" + line + "\n")
+			}
+		}
+
+		// 4. whitelist entries (accept) — excludes the auto-created ones,
+		// which are already covered by the per-assignment accept-all above.
+		for _, e := range acl {
+			if e.Action != model.ACLWhitelist || e.AutoCreated {
+				continue
+			}
+			comment := encodeACLComment(e.ID, e.CreatedAt, e.Action, e.AutoCreated)
+			for _, portMatch := range portMatches(e.Port) {
+				line := fmt.Sprintf("ip daddr %s%s%s accept comment %q", ip, matchSource(e.SourceIP), portMatch, comment)
+				b.WriteString("\t\t" + line + "\n")
+			}
+		}
+	}
+
+	b.WriteString("\n\t\tip daddr @" + ManagedSet + " drop\n")
+	b.WriteString("\t}\n")
+	b.WriteString("}\n")
+
+	return b.String(), nil
+}
+
+func matchSource(sourceIP string) string {
+	if sourceIP == "" {
+		return ""
+	}
+	return " ip saddr " + sourceIP
+}
+
+// portMatches returns the rule-text fragments needed to express a
+// port-scoped ACL match. ACLEntry carries no protocol, so a scoped entry
+// (port != 0) must be rendered as separate tcp and udp rules to cover both;
+// port == 0 means "all ports" and needs no fragment at all.
+func portMatches(port int) []string {
+	if port == 0 {
+		return []string{""}
+	}
+	return []string{
+		fmt.Sprintf(" tcp dport %d", port),
+		fmt.Sprintf(" udp dport %d", port),
+	}
+}
+
+func protoMatch(proto string, port int) string {
+	switch proto {
+	case "tcp", "udp":
+		return fmt.Sprintf(" %s dport %d", proto, port)
+	case "icmp":
+		return " ip protocol icmp"
+	case "any":
+		return ""
+	default:
+		return ""
+	}
+}
+
+// dnatRule renders the DNAT rule for one assignment. This is the single
+// rule LoadState reads back to reconstruct Assignments, so it — and only
+// it — carries the id/type/proto comment (the mirrored SNAT rule does not
+// need one).
+func dnatRule(a model.Assignment) (string, error) {
+	comment := encodeAssignmentComment(a.ID, a.CreatedAt, a.Type, a.Proto)
+	switch a.Type {
+	case model.TypeHostBlock, model.TypeHostPassthru:
+		return fmt.Sprintf("ip daddr %s dnat to %s comment %q", a.PublicIP, a.LocalIP, comment), nil
+	case model.TypePort:
+		switch a.Proto {
+		case "tcp", "udp":
+			return fmt.Sprintf("ip daddr %s %s dport %d dnat to %s:%d comment %q",
+				a.PublicIP, a.Proto, a.PublicPort, a.LocalIP, a.LocalPort, comment), nil
+		case "icmp":
+			return fmt.Sprintf("ip daddr %s ip protocol icmp dnat to %s comment %q", a.PublicIP, a.LocalIP, comment), nil
+		case "any":
+			return fmt.Sprintf("ip daddr %s dnat to %s comment %q", a.PublicIP, a.LocalIP, comment), nil
+		default:
+			return "", fmt.Errorf("nftx: unknown proto %q", a.Proto)
+		}
+	default:
+		return "", fmt.Errorf("nftx: unknown assignment type %q", a.Type)
+	}
+}
+
+func snatRule(a model.Assignment) (string, error) {
+	switch a.Type {
+	case model.TypeHostBlock, model.TypeHostPassthru:
+		return fmt.Sprintf("ip saddr %s snat to %s", a.LocalIP, a.PublicIP), nil
+	case model.TypePort:
+		switch a.Proto {
+		case "tcp", "udp":
+			return fmt.Sprintf("ip saddr %s %s sport %d snat to %s",
+				a.LocalIP, a.Proto, a.LocalPort, a.PublicIP), nil
+		case "icmp":
+			return fmt.Sprintf("ip saddr %s ip protocol icmp snat to %s", a.LocalIP, a.PublicIP), nil
+		case "any":
+			return fmt.Sprintf("ip saddr %s snat to %s", a.LocalIP, a.PublicIP), nil
+		default:
+			return "", fmt.Errorf("nftx: unknown proto %q", a.Proto)
+		}
+	default:
+		return "", fmt.Errorf("nftx: unknown assignment type %q", a.Type)
+	}
+}
+
+func validateIP(ip string) error {
+	if net.ParseIP(ip) == nil {
+		return fmt.Errorf("nftx: invalid IP %q", ip)
+	}
+	return nil
+}
+
+func validatePort(port int) error {
+	if port < 0 || port > 65535 {
+		return fmt.Errorf("nftx: invalid port %d", port)
+	}
+	return nil
+}
+
+func validateProto(proto string) error {
+	switch proto {
+	case "tcp", "udp", "icmp", "any":
+		return nil
+	default:
+		return fmt.Errorf("nftx: invalid proto %q", proto)
+	}
+}
+
+func validateAssignment(a model.Assignment) error {
+	if err := validateIP(a.PublicIP); err != nil {
+		return err
+	}
+	if err := validateIP(a.LocalIP); err != nil {
+		return err
+	}
+	if err := validatePort(a.PublicPort); err != nil {
+		return err
+	}
+	if err := validatePort(a.LocalPort); err != nil {
+		return err
+	}
+	if a.Type == model.TypePort {
+		if err := validateProto(a.Proto); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateACL(e model.ACLEntry) error {
+	if err := validateIP(e.PublicIP); err != nil {
+		return err
+	}
+	if e.SourceIP != "" {
+		if err := validateIP(e.SourceIP); err != nil {
+			return err
+		}
+	}
+	if err := validatePort(e.Port); err != nil {
+		return err
+	}
+	if e.Action != model.ACLWhitelist && e.Action != model.ACLBlacklist {
+		return fmt.Errorf("nftx: invalid ACL action %q", e.Action)
+	}
+	return nil
+}

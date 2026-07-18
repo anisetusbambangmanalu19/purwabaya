@@ -1,0 +1,447 @@
+openapi: 3.0.3
+info:
+  title: nftool API
+  description: >
+    Public-IP NAT & per-public-IP firewall gateway service on nftables.
+    Internal HTTP JSON API for use by a trusted orchestrator only (e.g.
+    Caraka Cloud) — see the `X-Session-Id` security scheme note below.
+  version: "1.0.0"
+servers:
+  - url: /api/v1
+security:
+  - sessionId: []
+tags:
+  - name: assignment
+  - name: firewall
+  - name: rate-limit-logging
+  - name: session
+  - name: replication
+
+paths:
+  /assign/host-block:
+    post:
+      tags: [assignment]
+      summary: Assign a public IP to a local IP, full-host, default-block
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_ip, local_ip]
+              properties:
+                public_ip: { type: string, format: ipv4 }
+                local_ip: { type: string, format: ipv4 }
+                id:
+                  type: integer
+                  format: int32
+                  description: >
+                    Optional. Only used by a replica applying a forwarded
+                    mutation with the primary's already-generated ID (FR-20).
+                    Callers should omit this.
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IDResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /assign/host-passthru:
+    post:
+      tags: [assignment]
+      summary: Assign a public IP to a local IP, full-host, default-open
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_ip, local_ip]
+              properties:
+                public_ip: { type: string, format: ipv4 }
+                local_ip: { type: string, format: ipv4 }
+                id: { type: integer, format: int32 }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IDResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /assign/port:
+    post:
+      tags: [assignment]
+      summary: >
+        Assign a single public_ip:public_port -> local_ip:local_port
+        mapping. Auto-whitelisted for all sources on creation. For
+        proto icmp/any, public_port/local_port must be 0.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_ip, local_ip, proto]
+              properties:
+                public_ip: { type: string, format: ipv4 }
+                public_port: { type: integer, minimum: 0, maximum: 65535 }
+                local_ip: { type: string, format: ipv4 }
+                local_port: { type: integer, minimum: 0, maximum: 65535 }
+                proto: { type: string, enum: [tcp, udp, icmp, any] }
+                id: { type: integer, format: int32 }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IDResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /deassign:
+    post:
+      tags: [assignment]
+      summary: Remove an assignment by ID, with cascade rules per type
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: integer, format: int32 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  cascaded:
+                    type: boolean
+                    description: >
+                      true if the whole public IP's firewall/rate-limit/
+                      logging state was torn down (host-type, or the last
+                      remaining port assignment on that IP)
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /firewall/whitelist:
+    post:
+      tags: [firewall]
+      summary: Open access to a public IP, optionally scoped to source/port
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ACLRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IDResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: >
+            Redundant — the public IP is already passthru (wide open),
+            unless `force` is set.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /firewall/blacklist:
+    post:
+      tags: [firewall]
+      summary: Close access to a public IP, optionally scoped to source/port
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ACLRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IDResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: >
+            Redundant — the public IP is already block-default with no
+            matching whitelist exception, unless `force` is set.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /firewall:
+    get:
+      tags: [firewall]
+      summary: List firewall entries (whitelist & blacklist) for a public IP
+      parameters:
+        - name: public_ip
+          in: query
+          required: true
+          schema: { type: string, format: ipv4 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ACLEntry" }
+
+  /assigned:
+    get:
+      tags: [assignment]
+      summary: List every managed public IP with its mode, assignments, and settings
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AssignedIPSummary" }
+
+  /rate-limit:
+    post:
+      tags: [rate-limit-logging]
+      summary: Set the volumetric rate limit for a public IP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_ip, rate, burst]
+              properties:
+                public_ip: { type: string, format: ipv4 }
+                rate: { type: integer, minimum: 1, description: packets/second }
+                burst: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /logging:
+    post:
+      tags: [rate-limit-logging]
+      summary: Enable/disable drop-only logging for a public IP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [public_ip, enabled]
+              properties:
+                public_ip: { type: string, format: ipv4 }
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /session:
+    post:
+      tags: [session]
+      security: []
+      summary: >
+        Mint a fresh opaque session id. Convenience only — performs no
+        identity verification (FR-19). Callers may also supply their own
+        X-Session-Id without ever calling this endpoint.
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session_id: { type: string }
+
+  /sync-status:
+    get:
+      tags: [replication]
+      summary: List replication operations still pending against a replica
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PendingEntry" }
+
+  /resync:
+    post:
+      tags: [replication]
+      summary: Retry all pending operations against one replica
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [replica]
+              properties:
+                replica: { type: string, description: "peer base URL" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusResponse" }
+        "502": { $ref: "#/components/responses/BadGateway" }
+
+components:
+  securitySchemes:
+    sessionId:
+      type: apiKey
+      in: header
+      name: X-Session-Id
+      description: >
+        Required on every request (FR-18). Presence is enforced; the value
+        is opaque and NOT verified against any identity/session store —
+        this module does no authentication. Real access control is
+        network-level: this API must only be reachable from the private
+        segment Caraka Cloud runs in (see BR-07, README "Deployment").
+
+  responses:
+    BadRequest:
+      description: Invalid parameters, or missing/empty X-Session-Id
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: ID or public IP not found / not managed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: Conflicting assignment (e.g. IP already assigned in another mode)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    BadGateway:
+      description: Replica sync failed (strict replication mode only)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+        code:
+          type: string
+          example: ERR_REDUNDANT_ACL
+          enum:
+            - ERR_INVALID_PARAM
+            - ERR_NOT_FOUND
+            - ERR_REDUNDANT_ACL
+            - ERR_CONFLICT
+            - ERR_INTERNAL
+            - ERR_SESSION_REQUIRED
+            - ERR_BAD_JSON
+            - ERR_REPLICA_SYNC
+
+    IDResponse:
+      type: object
+      properties:
+        id: { type: integer, format: int32 }
+
+    StatusResponse:
+      type: object
+      properties:
+        status: { type: string, example: ok }
+
+    ACLRequest:
+      type: object
+      required: [public_ip]
+      properties:
+        public_ip: { type: string, format: ipv4 }
+        source_ip:
+          type: string
+          format: ipv4
+          description: "empty/omitted = any source"
+        port:
+          type: integer
+          minimum: 0
+          maximum: 65535
+          description: "0 = all ports"
+        force:
+          type: boolean
+          description: override the redundancy check
+        id:
+          type: integer
+          format: int32
+          description: replica-only, see /assign/host-block
+
+    ACLEntry:
+      type: object
+      properties:
+        id: { type: integer, format: int32 }
+        public_ip: { type: string }
+        source_ip: { type: string }
+        port: { type: integer }
+        action: { type: string, enum: [whitelist, blacklist] }
+        auto_created: { type: boolean }
+        created_at: { type: string, format: date-time }
+
+    Assignment:
+      type: object
+      properties:
+        id: { type: integer, format: int32 }
+        type: { type: string, enum: [host_block, host_passthru, port] }
+        public_ip: { type: string }
+        public_port: { type: integer }
+        local_ip: { type: string }
+        local_port: { type: integer }
+        proto: { type: string, enum: [tcp, udp, icmp, any] }
+        created_at: { type: string, format: date-time }
+
+    IPSettings:
+      type: object
+      properties:
+        public_ip: { type: string }
+        rate_limit_pps: { type: integer }
+        rate_burst: { type: integer }
+        logging_on: { type: boolean }
+
+    AssignedIPSummary:
+      type: object
+      properties:
+        public_ip: { type: string }
+        mode: { type: string, enum: [host_block, host_passthru, port] }
+        assignments:
+          type: array
+          items: { $ref: "#/components/schemas/Assignment" }
+        settings: { $ref: "#/components/schemas/IPSettings" }
+
+    PendingEntry:
+      type: object
+      properties:
+        peer: { type: string }
+        attempts: { type: integer }
+        last_error: { type: string }
+        created_at: { type: string, format: date-time }
