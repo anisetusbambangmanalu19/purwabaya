@@ -62,9 +62,12 @@ func WriteDryRun(script string) (path string, err error)
     WriteDryRun writes a rendered script to a temporary .conf file for manual
     review instead of applying it, and validates it with `nft -c -f` (check mode
     — never touches the live ruleset) so a syntax problem surfaces immediately
-    rather than silently at the next real Apply. The file is always written and
-    its path always returned, even when the syntax check fails, so the operator
-    has something to open and fix.
+    rather than silently at the next real Apply. The file opens with a unified
+    diff (as `#` comments) against the *current* live ruleset, so the operator
+    sees exactly what would change before deciding to re-run the same command
+    without --dry-run. The file is always written and its path always returned,
+    even when the syntax check or diff computation fails, so the operator has
+    something to open.
 
 
 TYPES

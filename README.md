@@ -77,6 +77,28 @@ sudo ./nftool assign-port --public-ip 203.0.113.30 --public-port 8080 \
 cat /tmp/nftool-dryrun-....conf   # review, then re-run the same command without --dry-run
 ```
 
+The file opens with a unified diff against the *current* live ruleset (as
+`#` comments, harmless to `nft -c -f`), so you see exactly what would
+change before applying anything:
+
+```
+# --- diff vs current live ruleset ---
+# --- current-live-ruleset
+# +++ would-be-ruleset
+# @@ -26,6 +26,7 @@
+#  	chain inbound {
+#  		type filter hook prerouting priority -110;
+#  		# --- 203.0.113.240 ---
+# +		ip daddr 203.0.113.240 ip saddr 198.51.100.1 accept comment "id=2;..."
+#  
+#  		ip daddr @managed_ips drop
+#  	}
+# --- end diff ---
+
+add table ip nftool_nat
+...full script follows...
+```
+
 **Audit log.** `--log-file path` (or `$NFTOOL_LOG_FILE`) sends nftool's
 audit trail — every CLI command or HTTP call, with session id and outcome,
 per brief §9 — to a file instead of stderr:
