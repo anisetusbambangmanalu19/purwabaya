@@ -7,7 +7,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"net/http"
+	"os"
 
 	"equnix.asia/nftool/internal/manager"
 	"equnix.asia/nftool/internal/model"
@@ -15,12 +17,19 @@ import (
 )
 
 type Server struct {
-	mgr  *manager.Manager
-	repl replication.Replicator
+	mgr    *manager.Manager
+	repl   replication.Replicator
+	logger *log.Logger
 }
 
-func New(mgr *manager.Manager, repl replication.Replicator) *Server {
-	return &Server{mgr: mgr, repl: repl}
+// New builds a Server. logger may be nil, in which case requests are
+// logged to stderr (see auditlog.Open, which callers typically use to
+// build this logger from --log-file).
+func New(mgr *manager.Manager, repl replication.Replicator, logger *log.Logger) *Server {
+	if logger == nil {
+		logger = log.New(os.Stderr, "", log.LstdFlags)
+	}
+	return &Server{mgr: mgr, repl: repl, logger: logger}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -40,7 +49,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/sync-status", s.handleSyncStatus)
 	mux.HandleFunc("POST /api/v1/resync", s.handleResync)
 
-	return sessionMiddleware(mux)
+	return loggingMiddleware(s.logger, sessionMiddleware(mux))
 }
 
 // replicate forwards a mutation to configured peers, unless this request
@@ -89,11 +98,34 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+// mutationResponse builds the JSON body for a create-style endpoint
+// (assign/whitelist/blacklist): the generated id, plus dry-run fields when
+// dryRunPath is non-empty — in dry-run mode nothing was applied, id is
+// only what *would* be assigned.
+func mutationResponse(id int32, dryRunPath string) map[string]any {
+	resp := map[string]any{"id": id}
+	if dryRunPath != "" {
+		resp["dry_run"] = true
+		resp["dry_run_path"] = dryRunPath
+	}
+	return resp
+}
+
+func statusResponse(dryRunPath string) map[string]any {
+	resp := map[string]any{"status": "ok"}
+	if dryRunPath != "" {
+		resp["dry_run"] = true
+		resp["dry_run_path"] = dryRunPath
+	}
+	return resp
+}
+
 // --- Assignment ---
 
 type assignHostRequest struct {
 	PublicIP string `json:"public_ip"`
 	LocalIP  string `json:"local_ip"`
+	DryRun   bool   `json:"dry_run,omitempty"`
 }
 
 func (s *Server) handleAssignHostBlock(w http.ResponseWriter, r *http.Request) {
@@ -101,16 +133,18 @@ func (s *Server) handleAssignHostBlock(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, err := s.mgr.AssignHostBlockWithID(replicaAssignedID(r), req.PublicIP, req.LocalIP)
+	id, dryRunPath, err := s.mgr.AssignHostBlockWithID(replicaAssignedID(r), req.PublicIP, req.LocalIP, req.DryRun)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if err := s.replicate(r, "POST", "/api/v1/assign/host-block", req, id); err != nil {
-		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
-		return
+	if dryRunPath == "" {
+		if err := s.replicate(r, "POST", "/api/v1/assign/host-block", req, id); err != nil {
+			writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
+			return
+		}
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+	writeJSON(w, http.StatusCreated, mutationResponse(id, dryRunPath))
 }
 
 func (s *Server) handleAssignHostPassthru(w http.ResponseWriter, r *http.Request) {
@@ -118,16 +152,18 @@ func (s *Server) handleAssignHostPassthru(w http.ResponseWriter, r *http.Request
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, err := s.mgr.AssignHostPassthruWithID(replicaAssignedID(r), req.PublicIP, req.LocalIP)
+	id, dryRunPath, err := s.mgr.AssignHostPassthruWithID(replicaAssignedID(r), req.PublicIP, req.LocalIP, req.DryRun)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if err := s.replicate(r, "POST", "/api/v1/assign/host-passthru", req, id); err != nil {
-		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
-		return
+	if dryRunPath == "" {
+		if err := s.replicate(r, "POST", "/api/v1/assign/host-passthru", req, id); err != nil {
+			writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
+			return
+		}
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+	writeJSON(w, http.StatusCreated, mutationResponse(id, dryRunPath))
 }
 
 type assignPortRequest struct {
@@ -136,6 +172,7 @@ type assignPortRequest struct {
 	LocalIP    string `json:"local_ip"`
 	LocalPort  int    `json:"local_port"`
 	Proto      string `json:"proto"`
+	DryRun     bool   `json:"dry_run,omitempty"`
 }
 
 func (s *Server) handleAssignPort(w http.ResponseWriter, r *http.Request) {
@@ -143,22 +180,25 @@ func (s *Server) handleAssignPort(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, err := s.mgr.AssignPortWithID(replicaAssignedID(r), req.PublicIP, req.PublicPort, req.LocalIP, req.LocalPort, req.Proto)
+	id, dryRunPath, err := s.mgr.AssignPortWithID(replicaAssignedID(r), req.PublicIP, req.PublicPort, req.LocalIP, req.LocalPort, req.Proto, req.DryRun)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if err := s.replicate(r, "POST", "/api/v1/assign/port", req, id); err != nil {
-		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
-		return
+	if dryRunPath == "" {
+		if err := s.replicate(r, "POST", "/api/v1/assign/port", req, id); err != nil {
+			writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
+			return
+		}
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+	writeJSON(w, http.StatusCreated, mutationResponse(id, dryRunPath))
 }
 
 // --- Deassignment ---
 
 type deassignRequest struct {
-	ID int32 `json:"id"`
+	ID     int32 `json:"id"`
+	DryRun bool  `json:"dry_run,omitempty"`
 }
 
 func (s *Server) handleDeassign(w http.ResponseWriter, r *http.Request) {
@@ -166,16 +206,20 @@ func (s *Server) handleDeassign(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	cascaded, err := s.mgr.Deassign(req.ID)
+	cascaded, dryRunPath, err := s.mgr.Deassign(req.ID, req.DryRun)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if err := s.replicate(r, "POST", "/api/v1/deassign", req, 0); err != nil {
-		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
-		return
+	if dryRunPath == "" {
+		if err := s.replicate(r, "POST", "/api/v1/deassign", req, 0); err != nil {
+			writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
+			return
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "cascaded": cascaded})
+	resp := statusResponse(dryRunPath)
+	resp["cascaded"] = cascaded
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // --- Firewall policy ---
@@ -185,6 +229,7 @@ type aclRequest struct {
 	SourceIP string `json:"source_ip"`
 	Port     int    `json:"port"`
 	Force    bool   `json:"force"`
+	DryRun   bool   `json:"dry_run,omitempty"`
 }
 
 func (s *Server) handleWhitelist(w http.ResponseWriter, r *http.Request) {
@@ -192,16 +237,18 @@ func (s *Server) handleWhitelist(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, err := s.mgr.WhitelistWithID(replicaAssignedID(r), req.PublicIP, req.SourceIP, req.Port, req.Force)
+	id, dryRunPath, err := s.mgr.WhitelistWithID(replicaAssignedID(r), req.PublicIP, req.SourceIP, req.Port, req.Force, req.DryRun)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if err := s.replicate(r, "POST", "/api/v1/firewall/whitelist", req, id); err != nil {
-		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
-		return
+	if dryRunPath == "" {
+		if err := s.replicate(r, "POST", "/api/v1/firewall/whitelist", req, id); err != nil {
+			writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
+			return
+		}
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+	writeJSON(w, http.StatusCreated, mutationResponse(id, dryRunPath))
 }
 
 func (s *Server) handleBlacklist(w http.ResponseWriter, r *http.Request) {
@@ -209,16 +256,18 @@ func (s *Server) handleBlacklist(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, err := s.mgr.BlacklistWithID(replicaAssignedID(r), req.PublicIP, req.SourceIP, req.Port, req.Force)
+	id, dryRunPath, err := s.mgr.BlacklistWithID(replicaAssignedID(r), req.PublicIP, req.SourceIP, req.Port, req.Force, req.DryRun)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if err := s.replicate(r, "POST", "/api/v1/firewall/blacklist", req, id); err != nil {
-		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
-		return
+	if dryRunPath == "" {
+		if err := s.replicate(r, "POST", "/api/v1/firewall/blacklist", req, id); err != nil {
+			writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
+			return
+		}
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+	writeJSON(w, http.StatusCreated, mutationResponse(id, dryRunPath))
 }
 
 func (s *Server) handleGetFirewallList(w http.ResponseWriter, r *http.Request) {
@@ -252,6 +301,7 @@ type rateLimitRequest struct {
 	PublicIP string `json:"public_ip"`
 	Rate     int    `json:"rate"`
 	Burst    int    `json:"burst"`
+	DryRun   bool   `json:"dry_run,omitempty"`
 }
 
 func (s *Server) handleSetRateLimit(w http.ResponseWriter, r *http.Request) {
@@ -259,20 +309,24 @@ func (s *Server) handleSetRateLimit(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if err := s.mgr.SetRateLimit(req.PublicIP, req.Rate, req.Burst); err != nil {
+	dryRunPath, err := s.mgr.SetRateLimit(req.PublicIP, req.Rate, req.Burst, req.DryRun)
+	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if err := s.replicate(r, "POST", "/api/v1/rate-limit", req, 0); err != nil {
-		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
-		return
+	if dryRunPath == "" {
+		if err := s.replicate(r, "POST", "/api/v1/rate-limit", req, 0); err != nil {
+			writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
+			return
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, statusResponse(dryRunPath))
 }
 
 type loggingRequest struct {
 	PublicIP string `json:"public_ip"`
 	Enabled  bool   `json:"enabled"`
+	DryRun   bool   `json:"dry_run,omitempty"`
 }
 
 func (s *Server) handleEnableLogging(w http.ResponseWriter, r *http.Request) {
@@ -280,15 +334,18 @@ func (s *Server) handleEnableLogging(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if err := s.mgr.EnableLogging(req.PublicIP, req.Enabled); err != nil {
+	dryRunPath, err := s.mgr.EnableLogging(req.PublicIP, req.Enabled, req.DryRun)
+	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if err := s.replicate(r, "POST", "/api/v1/logging", req, 0); err != nil {
-		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
-		return
+	if dryRunPath == "" {
+		if err := s.replicate(r, "POST", "/api/v1/logging", req, 0); err != nil {
+			writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
+			return
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, statusResponse(dryRunPath))
 }
 
 // --- Session (FR-19) ---

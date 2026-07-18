@@ -16,6 +16,7 @@ declare -A PACKAGES=(
   [manager]="equnix.asia/nftool/internal/manager"
   [httpapi]="equnix.asia/nftool/internal/httpapi"
   [replication]="equnix.asia/nftool/internal/replication"
+  [auditlog]="equnix.asia/nftool/internal/auditlog"
 )
 
 INDEX="$OUT_DIR/README.md"

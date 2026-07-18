@@ -33,15 +33,27 @@ func (m *Manager) load() (nftx.State, error) {
 	return st, nil
 }
 
-func (m *Manager) save(st nftx.State) error {
+// save renders the full desired state and, unless dryRun is set, applies
+// it to the kernel. In dry-run mode nothing is applied — the rendered
+// script is written to a temp .conf file and syntax-checked (never
+// touching the live ruleset), and its path is returned so the caller can
+// review it before repeating the same call without dryRun.
+func (m *Manager) save(st nftx.State, dryRun bool) (dryRunPath string, err error) {
 	script, err := nftx.Render(st)
 	if err != nil {
-		return newErr(ErrInternal, "render ruleset: %v", err)
+		return "", newErr(ErrInternal, "render ruleset: %v", err)
+	}
+	if dryRun {
+		path, err := nftx.WriteDryRun(script)
+		if err != nil {
+			return path, newErr(ErrInternal, "%v", err)
+		}
+		return path, nil
 	}
 	if err := nftx.Apply(script); err != nil {
-		return newErr(ErrInternal, "apply ruleset: %v", err)
+		return "", newErr(ErrInternal, "apply ruleset: %v", err)
 	}
-	return nil
+	return "", nil
 }
 
 func validateIP(ip string) error {
@@ -104,32 +116,32 @@ func aclByIP(all []model.ACLEntry, publicIP string) []model.ACLEntry {
 
 // --- Assignment ---
 
-func (m *Manager) AssignHostBlock(publicIP, localIP string) (int32, error) {
-	return m.assignHost(0, publicIP, localIP, model.TypeHostBlock)
+func (m *Manager) AssignHostBlock(publicIP, localIP string, dryRun bool) (int32, string, error) {
+	return m.assignHost(0, publicIP, localIP, model.TypeHostBlock, dryRun)
 }
 
-func (m *Manager) AssignHostPassthru(publicIP, localIP string) (int32, error) {
-	return m.assignHost(0, publicIP, localIP, model.TypeHostPassthru)
+func (m *Manager) AssignHostPassthru(publicIP, localIP string, dryRun bool) (int32, string, error) {
+	return m.assignHost(0, publicIP, localIP, model.TypeHostPassthru, dryRun)
 }
 
 // AssignHostBlockWithID and AssignHostPassthruWithID apply a mutation with
 // a caller-supplied ID instead of generating a fresh one. This exists for
 // replica nodes (FR-20): the primary generates the ID once and forwards it
 // verbatim so both nodes agree on it.
-func (m *Manager) AssignHostBlockWithID(id int32, publicIP, localIP string) (int32, error) {
-	return m.assignHost(id, publicIP, localIP, model.TypeHostBlock)
+func (m *Manager) AssignHostBlockWithID(id int32, publicIP, localIP string, dryRun bool) (int32, string, error) {
+	return m.assignHost(id, publicIP, localIP, model.TypeHostBlock, dryRun)
 }
 
-func (m *Manager) AssignHostPassthruWithID(id int32, publicIP, localIP string) (int32, error) {
-	return m.assignHost(id, publicIP, localIP, model.TypeHostPassthru)
+func (m *Manager) AssignHostPassthruWithID(id int32, publicIP, localIP string, dryRun bool) (int32, string, error) {
+	return m.assignHost(id, publicIP, localIP, model.TypeHostPassthru, dryRun)
 }
 
-func (m *Manager) assignHost(id int32, publicIP, localIP string, typ model.AssignmentType) (int32, error) {
+func (m *Manager) assignHost(id int32, publicIP, localIP string, typ model.AssignmentType, dryRun bool) (int32, string, error) {
 	if err := validateIP(publicIP); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if err := validateIP(localIP); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	m.mu.Lock()
@@ -137,12 +149,12 @@ func (m *Manager) assignHost(id int32, publicIP, localIP string, typ model.Assig
 
 	st, err := m.load()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	existing := assignmentsByIP(st.Assignments, publicIP)
 	if len(existing) > 0 {
-		return 0, newErr(ErrConflict, "public IP %s is already assigned (mode %s)", publicIP, modeOf(existing))
+		return 0, "", newErr(ErrConflict, "public IP %s is already assigned (mode %s)", publicIP, modeOf(existing))
 	}
 
 	if id == 0 {
@@ -156,44 +168,45 @@ func (m *Manager) assignHost(id int32, publicIP, localIP string, typ model.Assig
 		CreatedAt: time.Now(),
 	})
 
-	if err := m.save(st); err != nil {
-		return 0, err
+	dryRunPath, err := m.save(st, dryRun)
+	if err != nil {
+		return 0, dryRunPath, err
 	}
-	return id, nil
+	return id, dryRunPath, nil
 }
 
-func (m *Manager) AssignPort(publicIP string, publicPort int, localIP string, localPort int, proto string) (int32, error) {
-	return m.assignPort(0, publicIP, publicPort, localIP, localPort, proto)
+func (m *Manager) AssignPort(publicIP string, publicPort int, localIP string, localPort int, proto string, dryRun bool) (int32, string, error) {
+	return m.assignPort(0, publicIP, publicPort, localIP, localPort, proto, dryRun)
 }
 
 // AssignPortWithID applies a mutation with a caller-supplied ID; see
 // AssignHostBlockWithID.
-func (m *Manager) AssignPortWithID(id int32, publicIP string, publicPort int, localIP string, localPort int, proto string) (int32, error) {
-	return m.assignPort(id, publicIP, publicPort, localIP, localPort, proto)
+func (m *Manager) AssignPortWithID(id int32, publicIP string, publicPort int, localIP string, localPort int, proto string, dryRun bool) (int32, string, error) {
+	return m.assignPort(id, publicIP, publicPort, localIP, localPort, proto, dryRun)
 }
 
-func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP string, localPort int, proto string) (int32, error) {
+func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP string, localPort int, proto string, dryRun bool) (int32, string, error) {
 	if err := validateIP(publicIP); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if err := validateIP(localIP); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if err := validateProto(proto); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	switch proto {
 	case "tcp", "udp":
 		if err := validatePort(publicPort); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 		if err := validatePort(localPort); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 	case "icmp", "any":
 		if publicPort != 0 || localPort != 0 {
-			return 0, newErr(ErrInvalidParam, "public_port/local_port must be 0 for proto %q", proto)
+			return 0, "", newErr(ErrInvalidParam, "public_port/local_port must be 0 for proto %q", proto)
 		}
 	}
 
@@ -202,16 +215,16 @@ func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP 
 
 	st, err := m.load()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	existing := assignmentsByIP(st.Assignments, publicIP)
 	if mode := modeOf(existing); mode == model.TypeHostBlock || mode == model.TypeHostPassthru {
-		return 0, newErr(ErrConflict, "public IP %s is already host-assigned (mode %s); cannot mix with port assignments", publicIP, mode)
+		return 0, "", newErr(ErrConflict, "public IP %s is already host-assigned (mode %s); cannot mix with port assignments", publicIP, mode)
 	}
 	for _, a := range existing {
 		if a.PublicPort == publicPort && a.Proto == proto {
-			return 0, newErr(ErrConflict, "public IP %s already has a %s port assignment on port %d", publicIP, proto, publicPort)
+			return 0, "", newErr(ErrConflict, "public IP %s already has a %s port assignment on port %d", publicIP, proto, publicPort)
 		}
 	}
 
@@ -243,10 +256,11 @@ func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP 
 		CreatedAt:   now,
 	})
 
-	if err := m.save(st); err != nil {
-		return 0, err
+	dryRunPath, err := m.save(st, dryRun)
+	if err != nil {
+		return 0, dryRunPath, err
 	}
-	return id, nil
+	return id, dryRunPath, nil
 }
 
 // --- Deassignment ---
@@ -255,15 +269,15 @@ func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP 
 // public-IP cascade happened (host-type assignments always cascade; a
 // port-type assignment cascades only if it was the last assignment left on
 // that public IP). The brief's signature is `Deassign(id) error`; the
-// `cascaded` bool is additive, needed to fill the HTTP layer's
-// `{status, cascaded}` response (FSD §6/§11.2).
-func (m *Manager) Deassign(id int32) (cascaded bool, err error) {
+// `cascaded` bool and `dryRunPath` are additive (FSD §6/§11.2, and dry-run
+// preview support).
+func (m *Manager) Deassign(id int32, dryRun bool) (cascaded bool, dryRunPath string, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	st, err := m.load()
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	idx := -1
@@ -274,7 +288,7 @@ func (m *Manager) Deassign(id int32) (cascaded bool, err error) {
 		}
 	}
 	if idx == -1 {
-		return false, newErr(ErrNotFound, "assignment %d not found", id)
+		return false, "", newErr(ErrNotFound, "assignment %d not found", id)
 	}
 	a := st.Assignments[idx]
 	st.Assignments = append(st.Assignments[:idx], st.Assignments[idx+1:]...)
@@ -294,13 +308,14 @@ func (m *Manager) Deassign(id int32) (cascaded bool, err error) {
 		}
 
 	default:
-		return false, newErr(ErrInternal, "unknown assignment type %q", a.Type)
+		return false, "", newErr(ErrInternal, "unknown assignment type %q", a.Type)
 	}
 
-	if err := m.save(st); err != nil {
-		return false, err
+	dryRunPath, err = m.save(st, dryRun)
+	if err != nil {
+		return false, dryRunPath, err
 	}
-	return cascaded, nil
+	return cascaded, dryRunPath, nil
 }
 
 func removeACLByIP(all []model.ACLEntry, publicIP string) []model.ACLEntry {
@@ -335,28 +350,28 @@ func removeSettingsByIP(all []model.IPSettings, publicIP string) []model.IPSetti
 
 // --- Firewall policy ---
 
-func (m *Manager) Whitelist(publicIP, sourceIP string, port int, force bool) (int32, error) {
-	return m.whitelist(0, publicIP, sourceIP, port, force)
+func (m *Manager) Whitelist(publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error) {
+	return m.whitelist(0, publicIP, sourceIP, port, force, dryRun)
 }
 
 // WhitelistWithID applies a mutation with a caller-supplied ID; see
 // AssignHostBlockWithID.
-func (m *Manager) WhitelistWithID(id int32, publicIP, sourceIP string, port int, force bool) (int32, error) {
-	return m.whitelist(id, publicIP, sourceIP, port, force)
+func (m *Manager) WhitelistWithID(id int32, publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error) {
+	return m.whitelist(id, publicIP, sourceIP, port, force, dryRun)
 }
 
-func (m *Manager) whitelist(id int32, publicIP, sourceIP string, port int, force bool) (int32, error) {
+func (m *Manager) whitelist(id int32, publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error) {
 	if err := validateIP(publicIP); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if sourceIP != "" {
 		if err := validateIP(sourceIP); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 	}
 	if port != 0 {
 		if err := validatePort(port); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 	}
 
@@ -365,15 +380,15 @@ func (m *Manager) whitelist(id int32, publicIP, sourceIP string, port int, force
 
 	st, err := m.load()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	mode := modeOf(assignmentsByIP(st.Assignments, publicIP))
 	if mode == "" {
-		return 0, newErr(ErrNotFound, "public IP %s is not managed", publicIP)
+		return 0, "", newErr(ErrNotFound, "public IP %s is not managed", publicIP)
 	}
 	if mode == model.TypeHostPassthru && !force {
-		return 0, newErr(ErrRedundantACL, "public IP %s is already passthru (wide open); whitelist is redundant", publicIP)
+		return 0, "", newErr(ErrRedundantACL, "public IP %s is already passthru (wide open); whitelist is redundant", publicIP)
 	}
 
 	if id == 0 {
@@ -388,34 +403,35 @@ func (m *Manager) whitelist(id int32, publicIP, sourceIP string, port int, force
 		CreatedAt: time.Now(),
 	})
 
-	if err := m.save(st); err != nil {
-		return 0, err
+	dryRunPath, err := m.save(st, dryRun)
+	if err != nil {
+		return 0, dryRunPath, err
 	}
-	return id, nil
+	return id, dryRunPath, nil
 }
 
-func (m *Manager) Blacklist(publicIP, sourceIP string, port int, force bool) (int32, error) {
-	return m.blacklist(0, publicIP, sourceIP, port, force)
+func (m *Manager) Blacklist(publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error) {
+	return m.blacklist(0, publicIP, sourceIP, port, force, dryRun)
 }
 
 // BlacklistWithID applies a mutation with a caller-supplied ID; see
 // AssignHostBlockWithID.
-func (m *Manager) BlacklistWithID(id int32, publicIP, sourceIP string, port int, force bool) (int32, error) {
-	return m.blacklist(id, publicIP, sourceIP, port, force)
+func (m *Manager) BlacklistWithID(id int32, publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error) {
+	return m.blacklist(id, publicIP, sourceIP, port, force, dryRun)
 }
 
-func (m *Manager) blacklist(id int32, publicIP, sourceIP string, port int, force bool) (int32, error) {
+func (m *Manager) blacklist(id int32, publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error) {
 	if err := validateIP(publicIP); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if sourceIP != "" {
 		if err := validateIP(sourceIP); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 	}
 	if port != 0 {
 		if err := validatePort(port); err != nil {
-			return 0, err
+			return 0, "", err
 		}
 	}
 
@@ -424,17 +440,17 @@ func (m *Manager) blacklist(id int32, publicIP, sourceIP string, port int, force
 
 	st, err := m.load()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 
 	mode := modeOf(assignmentsByIP(st.Assignments, publicIP))
 	if mode == "" {
-		return 0, newErr(ErrNotFound, "public IP %s is not managed", publicIP)
+		return 0, "", newErr(ErrNotFound, "public IP %s is not managed", publicIP)
 	}
 
 	if mode == model.TypeHostBlock && !force {
 		if !hasRelatedWhitelist(aclByIP(st.ACL, publicIP), port) {
-			return 0, newErr(ErrRedundantACL, "public IP %s is already block-default with no matching whitelist exception; blacklist is redundant", publicIP)
+			return 0, "", newErr(ErrRedundantACL, "public IP %s is already block-default with no matching whitelist exception; blacklist is redundant", publicIP)
 		}
 	}
 	// mode == TypePort (auto-whitelisted) and mode == TypeHostPassthru are
@@ -453,10 +469,11 @@ func (m *Manager) blacklist(id int32, publicIP, sourceIP string, port int, force
 		CreatedAt: time.Now(),
 	})
 
-	if err := m.save(st); err != nil {
-		return 0, err
+	dryRunPath, err := m.save(st, dryRun)
+	if err != nil {
+		return 0, dryRunPath, err
 	}
-	return id, nil
+	return id, dryRunPath, nil
 }
 
 // hasRelatedWhitelist reports whether a host_block IP has a whitelist
@@ -536,15 +553,15 @@ func (m *Manager) GetAssignedIPs() ([]model.AssignedIPSummary, error) {
 
 // --- Rate limiting & logging ---
 
-func (m *Manager) SetRateLimit(publicIP string, ratePerSecond, burst int) error {
+func (m *Manager) SetRateLimit(publicIP string, ratePerSecond, burst int, dryRun bool) (string, error) {
 	if err := validateIP(publicIP); err != nil {
-		return err
+		return "", err
 	}
 	if ratePerSecond <= 0 {
-		return newErr(ErrInvalidParam, "rate must be > 0 pps")
+		return "", newErr(ErrInvalidParam, "rate must be > 0 pps")
 	}
 	if burst < 0 {
-		return newErr(ErrInvalidParam, "burst must be >= 0")
+		return "", newErr(ErrInvalidParam, "burst must be >= 0")
 	}
 
 	m.mu.Lock()
@@ -552,10 +569,10 @@ func (m *Manager) SetRateLimit(publicIP string, ratePerSecond, burst int) error 
 
 	st, err := m.load()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(assignmentsByIP(st.Assignments, publicIP)) == 0 {
-		return newErr(ErrNotFound, "public IP %s is not managed", publicIP)
+		return "", newErr(ErrNotFound, "public IP %s is not managed", publicIP)
 	}
 
 	st.Settings = upsertSettings(st.Settings, publicIP, func(s *model.IPSettings) {
@@ -563,12 +580,12 @@ func (m *Manager) SetRateLimit(publicIP string, ratePerSecond, burst int) error 
 		s.RateBurst = burst
 	})
 
-	return m.save(st)
+	return m.save(st, dryRun)
 }
 
-func (m *Manager) EnableLogging(publicIP string, enabled bool) error {
+func (m *Manager) EnableLogging(publicIP string, enabled bool, dryRun bool) (string, error) {
 	if err := validateIP(publicIP); err != nil {
-		return err
+		return "", err
 	}
 
 	m.mu.Lock()
@@ -576,17 +593,17 @@ func (m *Manager) EnableLogging(publicIP string, enabled bool) error {
 
 	st, err := m.load()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(assignmentsByIP(st.Assignments, publicIP)) == 0 {
-		return newErr(ErrNotFound, "public IP %s is not managed", publicIP)
+		return "", newErr(ErrNotFound, "public IP %s is not managed", publicIP)
 	}
 
 	st.Settings = upsertSettings(st.Settings, publicIP, func(s *model.IPSettings) {
 		s.LoggingOn = enabled
 	})
 
-	return m.save(st)
+	return m.save(st, dryRun)
 }
 
 func upsertSettings(all []model.IPSettings, publicIP string, mutate func(*model.IPSettings)) []model.IPSettings {

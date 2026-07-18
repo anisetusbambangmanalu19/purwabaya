@@ -65,6 +65,27 @@ sudo ./nftool deassign --id <id>
 All commands print JSON to stdout; errors print `{"error","code"}` to
 stdout and exit 1. `nftool -h` lists every flag.
 
+**Dry run.** Every mutating command takes `--dry-run`: it computes the full
+would-be `nft(8)` script, syntax-checks it with `nft -c -f` (never touching
+the live ruleset), writes it to a temp `.conf` file, and returns that path
+instead of applying anything —
+
+```sh
+sudo ./nftool assign-port --public-ip 203.0.113.30 --public-port 8080 \
+    --local-ip 10.0.0.30 --local-port 80 --proto tcp --dry-run
+# {"id": 5, "dry_run": true, "dry_run_path": "/tmp/nftool-dryrun-....conf"}
+cat /tmp/nftool-dryrun-....conf   # review, then re-run the same command without --dry-run
+```
+
+**Audit log.** `--log-file path` (or `$NFTOOL_LOG_FILE`) sends nftool's
+audit trail — every CLI command or HTTP call, with session id and outcome,
+per brief §9 — to a file instead of stderr:
+
+```sh
+sudo ./nftool assigned --log-file /var/log/nftool/audit.log
+sudo ./nftool serve --log-file /var/log/nftool/audit.log ...
+```
+
 ## HTTP API
 
 ```sh
@@ -88,6 +109,15 @@ Full route list, request/response schemas, and error codes are in
 | `POST /api/v1/logging` | drop-only logging on/off per IP |
 | `POST /api/v1/session` | mint an opaque session id (convenience) |
 | `GET /api/v1/sync-status` / `POST /api/v1/resync` | replication recovery |
+
+Every mutating endpoint also takes `"dry_run": true` in its JSON body: same
+write-and-syntax-check-a-temp-.conf behavior as the CLI's `--dry-run`
+(nothing applied, nothing replicated to peers), response gains
+`dry_run`/`dry_run_path`.
+
+Every request — accepted or rejected — is written to the audit log
+(`--log-file`, see CLI section above) with method, path, session id,
+status, and duration, satisfying brief §9's "record which session did X".
 
 ### Session header (not authentication)
 

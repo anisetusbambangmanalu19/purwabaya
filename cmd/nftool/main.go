@@ -9,15 +9,34 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"log"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
+	"equnix.asia/nftool/internal/auditlog"
 	"equnix.asia/nftool/internal/httpapi"
 	"equnix.asia/nftool/internal/manager"
 	"equnix.asia/nftool/internal/replication"
 )
+
+// extractLogFile pulls --log-file (or --log-file=path) out of args, since
+// it applies to every subcommand and isn't part of any individual
+// FlagSet. Falls back to NFTOOL_LOG_FILE, then "" (stderr).
+func extractLogFile(args []string) (logFile string, rest []string) {
+	rest = args
+	for i, a := range args {
+		if a == "--log-file" && i+1 < len(args) {
+			return args[i+1], append(append([]string{}, args[:i]...), args[i+2:]...)
+		}
+		if v, ok := strings.CutPrefix(a, "--log-file="); ok {
+			return v, append(append([]string{}, args[:i]...), args[i+1:]...)
+		}
+	}
+	return os.Getenv("NFTOOL_LOG_FILE"), rest
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -25,11 +44,19 @@ func main() {
 		os.Exit(2)
 	}
 
-	mgr := manager.New()
 	cmd := os.Args[1]
-	args := os.Args[2:]
+	logFile, args := extractLogFile(os.Args[2:])
 
-	var err error
+	logger, closer, err := auditlog.Open(logFile)
+	if err != nil {
+		printErr(err)
+		os.Exit(1)
+	}
+	defer closer.Close()
+
+	mgr := manager.New()
+	start := time.Now()
+
 	switch cmd {
 	case "assign-host-block":
 		err = cmdAssignHostBlock(mgr, args)
@@ -52,7 +79,7 @@ func main() {
 	case "logging":
 		err = cmdLogging(mgr, args)
 	case "serve":
-		err = cmdServe(mgr, args)
+		err = cmdServe(mgr, args, logger)
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -60,6 +87,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", cmd)
 		usage()
 		os.Exit(2)
+	}
+
+	if cmd != "serve" {
+		logger.Printf("cmd=%s args=%v duration=%s err=%v", cmd, args, time.Since(start), err)
 	}
 
 	if err != nil {
@@ -73,17 +104,22 @@ func usage() {
 
 Usage: nftool <command> [flags]
 
-Commands:
-  assign-host-block     --public-ip IP --local-ip IP
-  assign-host-passthru  --public-ip IP --local-ip IP
-  assign-port           --public-ip IP --public-port N --local-ip IP --local-port N --proto tcp|udp|icmp|any
-  deassign               --id ID
-  whitelist              --public-ip IP [--source-ip IP] [--port N] [--force]
-  blacklist              --public-ip IP [--source-ip IP] [--port N] [--force]
+--log-file path (usable with any command, or $NFTOOL_LOG_FILE) sends the
+audit log (every command/HTTP call, with session id and outcome — brief
+§9) to a file instead of stderr.
+
+Commands (mutating ones take --dry-run: write & syntax-check the would-be
+nft(8) script to a temp .conf for review, without touching the live ruleset):
+  assign-host-block     --public-ip IP --local-ip IP [--dry-run]
+  assign-host-passthru  --public-ip IP --local-ip IP [--dry-run]
+  assign-port           --public-ip IP --public-port N --local-ip IP --local-port N --proto tcp|udp|icmp|any [--dry-run]
+  deassign               --id ID [--dry-run]
+  whitelist              --public-ip IP [--source-ip IP] [--port N] [--force] [--dry-run]
+  blacklist              --public-ip IP [--source-ip IP] [--port N] [--force] [--dry-run]
   firewall-list          --public-ip IP
   assigned
-  rate-limit             --public-ip IP --rate N --burst N
-  logging                --public-ip IP --enabled true|false
+  rate-limit             --public-ip IP --rate N --burst N [--dry-run]
+  logging                --public-ip IP --enabled true|false [--dry-run]
   serve                  [--addr :8080] [--replicas host1,host2] [--mode eventual|strict] [--node-id name]
 `)
 }
@@ -105,17 +141,40 @@ func printErr(err error) {
 	printJSON(map[string]string{"error": err.Error(), "code": "ERR_INTERNAL"})
 }
 
+// printMutationResult prints {"id": ...} for a create-style command, plus
+// dry-run fields when dryRunPath is set (nothing was applied — id is only
+// what *would* be assigned).
+func printMutationResult(id int32, dryRunPath string) {
+	out := map[string]any{"id": id}
+	if dryRunPath != "" {
+		out["dry_run"] = true
+		out["dry_run_path"] = dryRunPath
+	}
+	printJSON(out)
+}
+
+func printStatusResult(dryRunPath string, extra map[string]any) {
+	out := map[string]any{"status": "ok"}
+	maps.Copy(out, extra)
+	if dryRunPath != "" {
+		out["dry_run"] = true
+		out["dry_run_path"] = dryRunPath
+	}
+	printJSON(out)
+}
+
 func cmdAssignHostBlock(m *manager.Manager, args []string) error {
 	fs := flag.NewFlagSet("assign-host-block", flag.ExitOnError)
 	publicIP := fs.String("public-ip", "", "public IP")
 	localIP := fs.String("local-ip", "", "local IP")
+	dryRun := fs.Bool("dry-run", false, "write & check the script, don't apply")
 	fs.Parse(args)
 
-	id, err := m.AssignHostBlock(*publicIP, *localIP)
+	id, dryRunPath, err := m.AssignHostBlock(*publicIP, *localIP, *dryRun)
 	if err != nil {
 		return err
 	}
-	printJSON(map[string]any{"id": id})
+	printMutationResult(id, dryRunPath)
 	return nil
 }
 
@@ -123,13 +182,14 @@ func cmdAssignHostPassthru(m *manager.Manager, args []string) error {
 	fs := flag.NewFlagSet("assign-host-passthru", flag.ExitOnError)
 	publicIP := fs.String("public-ip", "", "public IP")
 	localIP := fs.String("local-ip", "", "local IP")
+	dryRun := fs.Bool("dry-run", false, "write & check the script, don't apply")
 	fs.Parse(args)
 
-	id, err := m.AssignHostPassthru(*publicIP, *localIP)
+	id, dryRunPath, err := m.AssignHostPassthru(*publicIP, *localIP, *dryRun)
 	if err != nil {
 		return err
 	}
-	printJSON(map[string]any{"id": id})
+	printMutationResult(id, dryRunPath)
 	return nil
 }
 
@@ -140,26 +200,28 @@ func cmdAssignPort(m *manager.Manager, args []string) error {
 	localIP := fs.String("local-ip", "", "local IP")
 	localPort := fs.Int("local-port", 0, "local port (0 for icmp/any)")
 	proto := fs.String("proto", "tcp", "tcp|udp|icmp|any")
+	dryRun := fs.Bool("dry-run", false, "write & check the script, don't apply")
 	fs.Parse(args)
 
-	id, err := m.AssignPort(*publicIP, *publicPort, *localIP, *localPort, *proto)
+	id, dryRunPath, err := m.AssignPort(*publicIP, *publicPort, *localIP, *localPort, *proto, *dryRun)
 	if err != nil {
 		return err
 	}
-	printJSON(map[string]any{"id": id})
+	printMutationResult(id, dryRunPath)
 	return nil
 }
 
 func cmdDeassign(m *manager.Manager, args []string) error {
 	fs := flag.NewFlagSet("deassign", flag.ExitOnError)
 	id := fs.Int("id", 0, "assignment ID")
+	dryRun := fs.Bool("dry-run", false, "write & check the script, don't apply")
 	fs.Parse(args)
 
-	cascaded, err := m.Deassign(int32(*id))
+	cascaded, dryRunPath, err := m.Deassign(int32(*id), *dryRun)
 	if err != nil {
 		return err
 	}
-	printJSON(map[string]any{"status": "ok", "cascaded": cascaded})
+	printStatusResult(dryRunPath, map[string]any{"cascaded": cascaded})
 	return nil
 }
 
@@ -169,13 +231,14 @@ func cmdWhitelist(m *manager.Manager, args []string) error {
 	sourceIP := fs.String("source-ip", "", "source IP (empty = any)")
 	port := fs.Int("port", 0, "port (0 = all ports)")
 	force := fs.Bool("force", false, "override redundancy check")
+	dryRun := fs.Bool("dry-run", false, "write & check the script, don't apply")
 	fs.Parse(args)
 
-	id, err := m.Whitelist(*publicIP, *sourceIP, *port, *force)
+	id, dryRunPath, err := m.Whitelist(*publicIP, *sourceIP, *port, *force, *dryRun)
 	if err != nil {
 		return err
 	}
-	printJSON(map[string]any{"id": id})
+	printMutationResult(id, dryRunPath)
 	return nil
 }
 
@@ -185,13 +248,14 @@ func cmdBlacklist(m *manager.Manager, args []string) error {
 	sourceIP := fs.String("source-ip", "", "source IP (empty = any)")
 	port := fs.Int("port", 0, "port (0 = all ports)")
 	force := fs.Bool("force", false, "override redundancy check")
+	dryRun := fs.Bool("dry-run", false, "write & check the script, don't apply")
 	fs.Parse(args)
 
-	id, err := m.Blacklist(*publicIP, *sourceIP, *port, *force)
+	id, dryRunPath, err := m.Blacklist(*publicIP, *sourceIP, *port, *force, *dryRun)
 	if err != nil {
 		return err
 	}
-	printJSON(map[string]any{"id": id})
+	printMutationResult(id, dryRunPath)
 	return nil
 }
 
@@ -222,12 +286,14 @@ func cmdRateLimit(m *manager.Manager, args []string) error {
 	publicIP := fs.String("public-ip", "", "public IP")
 	rate := fs.Int("rate", 0, "packets per second")
 	burst := fs.Int("burst", 0, "burst packets")
+	dryRun := fs.Bool("dry-run", false, "write & check the script, don't apply")
 	fs.Parse(args)
 
-	if err := m.SetRateLimit(*publicIP, *rate, *burst); err != nil {
+	dryRunPath, err := m.SetRateLimit(*publicIP, *rate, *burst, *dryRun)
+	if err != nil {
 		return err
 	}
-	printJSON(map[string]string{"status": "ok"})
+	printStatusResult(dryRunPath, nil)
 	return nil
 }
 
@@ -235,16 +301,18 @@ func cmdLogging(m *manager.Manager, args []string) error {
 	fs := flag.NewFlagSet("logging", flag.ExitOnError)
 	publicIP := fs.String("public-ip", "", "public IP")
 	enabled := fs.Bool("enabled", false, "enable/disable logging")
+	dryRun := fs.Bool("dry-run", false, "write & check the script, don't apply")
 	fs.Parse(args)
 
-	if err := m.EnableLogging(*publicIP, *enabled); err != nil {
+	dryRunPath, err := m.EnableLogging(*publicIP, *enabled, *dryRun)
+	if err != nil {
 		return err
 	}
-	printJSON(map[string]string{"status": "ok"})
+	printStatusResult(dryRunPath, nil)
 	return nil
 }
 
-func cmdServe(m *manager.Manager, args []string) error {
+func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", ":8080", "listen address")
 	replicas := fs.String("replicas", "", "comma-separated replica base URLs")
@@ -263,13 +331,13 @@ func cmdServe(m *manager.Manager, args []string) error {
 		NodeID: *nodeID,
 	})
 
-	srv := httpapi.New(m, repl)
+	srv := httpapi.New(m, repl, logger)
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	fmt.Fprintf(os.Stderr, "nftool HTTP API listening on %s (replication mode=%s, peers=%v)\n", *addr, *mode, peers)
+	logger.Printf("nftool HTTP API listening on %s (replication mode=%s, peers=%v)", *addr, *mode, peers)
 	return httpSrv.ListenAndServe()
 }

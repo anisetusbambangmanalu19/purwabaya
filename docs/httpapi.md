@@ -13,7 +13,10 @@ type Server struct {
 	// Has unexported fields.
 }
 
-func New(mgr *manager.Manager, repl replication.Replicator) *Server
+func New(mgr *manager.Manager, repl replication.Replicator, logger *log.Logger) *Server
+    New builds a Server. logger may be nil, in which case requests are logged to
+    stderr (see auditlog.Open, which callers typically use to build this logger
+    from --log-file).
 
 func (s *Server) Handler() http.Handler
 

@@ -72,6 +72,19 @@ IP_B=203.0.113.212
 ID_HOST=$("$BIN" assign-host-block --public-ip "$IP_A" --local-ip 10.0.0.211 | python3 -c "import json,sys;print(json.load(sys.stdin)['id'])")
 pass "assign-host-block -> $ID_HOST"
 
+DRYRUN_OUT=$("$BIN" whitelist --public-ip "$IP_A" --source-ip 198.51.100.99 --dry-run)
+echo "$DRYRUN_OUT" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+assert d.get('dry_run') is True, d
+assert d.get('dry_run_path'), d
+"
+DRYRUN_PATH=$(echo "$DRYRUN_OUT" | python3 -c "import json,sys;print(json.load(sys.stdin)['dry_run_path'])")
+grep -q "198.51.100.99" "$DRYRUN_PATH" || fail "dry-run .conf missing the expected rule"
+nft list table ip nftool_filter | grep -q "198.51.100.99" && fail "dry-run must NOT touch the live ruleset"
+rm -f "$DRYRUN_PATH"
+pass "whitelist --dry-run: wrote+checked temp .conf, did not apply"
+
 WL_ID=$("$BIN" whitelist --public-ip "$IP_A" --source-ip 198.51.100.20 | python3 -c "import json,sys;print(json.load(sys.stdin)['id'])")
 pass "whitelist -> $WL_ID"
 

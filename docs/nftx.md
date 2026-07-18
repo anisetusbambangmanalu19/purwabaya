@@ -29,6 +29,12 @@ func Apply(script string) error
     as a single atomic transaction: either the whole script applies, or none of
     it does. Requires CAP_NET_ADMIN (root).
 
+func CheckSyntax(path string) error
+    CheckSyntax validates an nft(8) script with `nft -c -f` (check mode):
+    parses and resolves it against the live ruleset but never applies anything.
+    Used by WriteDryRun so a bad dry-run preview is flagged immediately rather
+    than only discovered on a later real Apply.
+
 func DeleteTables() error
     DeleteTables removes both nftool tables entirely (used for a clean teardown
     / test reset). Ignores "no such file" errors so it's safe to call when the
@@ -51,6 +57,14 @@ func Render(st State) (string, error)
     field that ends up embedded in the script text (IPs, ports, proto) even
     though callers should already have validated them — this is the last line of
     defense against script injection before the text is fed to `nft -f` as root.
+
+func WriteDryRun(script string) (path string, err error)
+    WriteDryRun writes a rendered script to a temporary .conf file for manual
+    review instead of applying it, and validates it with `nft -c -f` (check mode
+    — never touches the live ruleset) so a syntax problem surfaces immediately
+    rather than silently at the next real Apply. The file is always written and
+    its path always returned, even when the syntax check fails, so the operator
+    has something to open and fix.
 
 
 TYPES

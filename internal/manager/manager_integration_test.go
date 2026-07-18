@@ -39,7 +39,7 @@ func TestHostBlockThenWhitelist(t *testing.T) {
 	requireRoot(t)
 	m := newTestManager(t)
 
-	id, err := m.AssignHostBlock("203.0.113.101", "10.0.0.101")
+	id, _, err := m.AssignHostBlock("203.0.113.101", "10.0.0.101", false)
 	if err != nil {
 		t.Fatalf("AssignHostBlock: %v", err)
 	}
@@ -51,13 +51,13 @@ func TestHostBlockThenWhitelist(t *testing.T) {
 	}
 
 	// A blacklist here should be redundant (block mode, no whitelist yet).
-	if _, err := m.Blacklist("203.0.113.101", "198.51.100.1", 0, false); err == nil {
+	if _, _, err := m.Blacklist("203.0.113.101", "198.51.100.1", 0, false, false); err == nil {
 		t.Fatal("expected redundant blacklist to be rejected")
 	} else if ae, ok := err.(*AppError); !ok || ae.Code != ErrRedundantACL {
 		t.Fatalf("expected ERR_REDUNDANT_ACL, got %v", err)
 	}
 
-	wid, err := m.Whitelist("203.0.113.101", "198.51.100.5", 0, false)
+	wid, _, err := m.Whitelist("203.0.113.101", "198.51.100.5", 0, false, false)
 	if err != nil {
 		t.Fatalf("Whitelist: %v", err)
 	}
@@ -66,21 +66,21 @@ func TestHostBlockThenWhitelist(t *testing.T) {
 	}
 	_ = wid
 
-	if err := m.SetRateLimit("203.0.113.101", 500, 100); err != nil {
+	if _, err := m.SetRateLimit("203.0.113.101", 500, 100, false); err != nil {
 		t.Fatalf("SetRateLimit: %v", err)
 	}
 	if !rulesetContains(t, "limit rate over 500/second burst 100 packets") {
 		t.Fatal("rate limit rule missing from kernel ruleset")
 	}
 
-	if err := m.EnableLogging("203.0.113.101", true); err != nil {
+	if _, err := m.EnableLogging("203.0.113.101", true, false); err != nil {
 		t.Fatalf("EnableLogging: %v", err)
 	}
 	if !rulesetContains(t, "log prefix \"nftool:203.0.113.101: \"") {
 		t.Fatal("log prefix missing from kernel ruleset")
 	}
 
-	cascaded, err := m.Deassign(id)
+	cascaded, _, err := m.Deassign(id, false)
 	if err != nil {
 		t.Fatalf("Deassign: %v", err)
 	}
@@ -96,11 +96,11 @@ func TestPortAssignmentPartialCascade(t *testing.T) {
 	requireRoot(t)
 	m := newTestManager(t)
 
-	id1, err := m.AssignPort("203.0.113.102", 8080, "10.0.0.102", 80, "tcp")
+	id1, _, err := m.AssignPort("203.0.113.102", 8080, "10.0.0.102", 80, "tcp", false)
 	if err != nil {
 		t.Fatalf("AssignPort 1: %v", err)
 	}
-	id2, err := m.AssignPort("203.0.113.102", 9090, "10.0.0.102", 90, "tcp")
+	id2, _, err := m.AssignPort("203.0.113.102", 9090, "10.0.0.102", 90, "tcp", false)
 	if err != nil {
 		t.Fatalf("AssignPort 2: %v", err)
 	}
@@ -110,11 +110,11 @@ func TestPortAssignmentPartialCascade(t *testing.T) {
 	}
 
 	// Auto-whitelisted port: blacklist scoping it should NOT be redundant.
-	if _, err := m.Blacklist("203.0.113.102", "198.51.100.9", 8080, false); err != nil {
+	if _, _, err := m.Blacklist("203.0.113.102", "198.51.100.9", 8080, false, false); err != nil {
 		t.Fatalf("Blacklist on auto-whitelisted port should be allowed: %v", err)
 	}
 
-	cascaded, err := m.Deassign(id1)
+	cascaded, _, err := m.Deassign(id1, false)
 	if err != nil {
 		t.Fatalf("Deassign id1: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestPortAssignmentPartialCascade(t *testing.T) {
 		t.Fatal("deassigned port 8080 rule should be gone")
 	}
 
-	cascaded, err = m.Deassign(id2)
+	cascaded, _, err = m.Deassign(id2, false)
 	if err != nil {
 		t.Fatalf("Deassign id2: %v", err)
 	}
@@ -144,18 +144,18 @@ func TestPassthruBlacklistNotRedundant(t *testing.T) {
 	requireRoot(t)
 	m := newTestManager(t)
 
-	if _, err := m.AssignHostPassthru("203.0.113.103", "10.0.0.103"); err != nil {
+	if _, _, err := m.AssignHostPassthru("203.0.113.103", "10.0.0.103", false); err != nil {
 		t.Fatalf("AssignHostPassthru: %v", err)
 	}
 	if !rulesetContains(t, "ip daddr 203.0.113.103 accept") {
 		t.Fatal("passthru accept-all rule missing")
 	}
 
-	if _, err := m.Whitelist("203.0.113.103", "198.51.100.1", 0, false); err == nil {
+	if _, _, err := m.Whitelist("203.0.113.103", "198.51.100.1", 0, false, false); err == nil {
 		t.Fatal("expected redundant whitelist on passthru to be rejected")
 	}
 
-	if _, err := m.Blacklist("203.0.113.103", "198.51.100.2", 0, false); err != nil {
+	if _, _, err := m.Blacklist("203.0.113.103", "198.51.100.2", 0, false, false); err != nil {
 		t.Fatalf("blacklist on passthru should be allowed: %v", err)
 	}
 	if !rulesetContains(t, "ip daddr 203.0.113.103 ip saddr 198.51.100.2") {

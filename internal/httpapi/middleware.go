@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"equnix.asia/nftool/internal/replication"
 )
@@ -24,5 +26,33 @@ func sessionMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	r.status = status
+	r.ResponseWriter.WriteHeader(status)
+}
+
+// loggingMiddleware records every request — method, path, remote addr,
+// session id, status, duration — to logger. This is the audit trail brief
+// §9 asks for ("store the session id alongside every mutation"); it wraps
+// outside sessionMiddleware so even a rejected (missing-session) request
+// is logged. logger is never nil (New defaults to a stderr logger).
+func loggingMiddleware(logger *log.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+
+		sid := r.Header.Get(replication.SessionHeader)
+		replicated := replication.IsReplicated(r.Header)
+		logger.Printf("method=%s path=%s remote=%s session=%q replicated=%v status=%d duration=%s",
+			r.Method, r.URL.Path, r.RemoteAddr, sid, replicated, rec.status, time.Since(start))
 	})
 }

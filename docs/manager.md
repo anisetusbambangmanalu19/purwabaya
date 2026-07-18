@@ -37,49 +37,48 @@ type Manager struct {
 
 func New() *Manager
 
-func (m *Manager) AssignHostBlock(publicIP, localIP string) (int32, error)
+func (m *Manager) AssignHostBlock(publicIP, localIP string, dryRun bool) (int32, string, error)
 
-func (m *Manager) AssignHostBlockWithID(id int32, publicIP, localIP string) (int32, error)
+func (m *Manager) AssignHostBlockWithID(id int32, publicIP, localIP string, dryRun bool) (int32, string, error)
     AssignHostBlockWithID and AssignHostPassthruWithID apply a mutation with
     a caller-supplied ID instead of generating a fresh one. This exists for
     replica nodes (FR-20): the primary generates the ID once and forwards it
     verbatim so both nodes agree on it.
 
-func (m *Manager) AssignHostPassthru(publicIP, localIP string) (int32, error)
+func (m *Manager) AssignHostPassthru(publicIP, localIP string, dryRun bool) (int32, string, error)
 
-func (m *Manager) AssignHostPassthruWithID(id int32, publicIP, localIP string) (int32, error)
+func (m *Manager) AssignHostPassthruWithID(id int32, publicIP, localIP string, dryRun bool) (int32, string, error)
 
-func (m *Manager) AssignPort(publicIP string, publicPort int, localIP string, localPort int, proto string) (int32, error)
+func (m *Manager) AssignPort(publicIP string, publicPort int, localIP string, localPort int, proto string, dryRun bool) (int32, string, error)
 
-func (m *Manager) AssignPortWithID(id int32, publicIP string, publicPort int, localIP string, localPort int, proto string) (int32, error)
+func (m *Manager) AssignPortWithID(id int32, publicIP string, publicPort int, localIP string, localPort int, proto string, dryRun bool) (int32, string, error)
     AssignPortWithID applies a mutation with a caller-supplied ID; see
     AssignHostBlockWithID.
 
-func (m *Manager) Blacklist(publicIP, sourceIP string, port int, force bool) (int32, error)
+func (m *Manager) Blacklist(publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error)
 
-func (m *Manager) BlacklistWithID(id int32, publicIP, sourceIP string, port int, force bool) (int32, error)
+func (m *Manager) BlacklistWithID(id int32, publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error)
     BlacklistWithID applies a mutation with a caller-supplied ID; see
     AssignHostBlockWithID.
 
-func (m *Manager) Deassign(id int32) (cascaded bool, err error)
+func (m *Manager) Deassign(id int32, dryRun bool) (cascaded bool, dryRunPath string, err error)
     Deassign removes an assignment by ID. It returns whether a full public-IP
     cascade happened (host-type assignments always cascade; a port-type
     assignment cascades only if it was the last assignment left on that public
-    IP). The brief's signature is `Deassign(id) error`; the `cascaded` bool is
-    additive, needed to fill the HTTP layer's `{status, cascaded}` response (FSD
-    §6/§11.2).
+    IP). The brief's signature is `Deassign(id) error`; the `cascaded` bool and
+    `dryRunPath` are additive (FSD §6/§11.2, and dry-run preview support).
 
-func (m *Manager) EnableLogging(publicIP string, enabled bool) error
+func (m *Manager) EnableLogging(publicIP string, enabled bool, dryRun bool) (string, error)
 
 func (m *Manager) GetAssignedIPs() ([]model.AssignedIPSummary, error)
 
 func (m *Manager) GetFirewallList(publicIP string) ([]model.ACLEntry, error)
 
-func (m *Manager) SetRateLimit(publicIP string, ratePerSecond, burst int) error
+func (m *Manager) SetRateLimit(publicIP string, ratePerSecond, burst int, dryRun bool) (string, error)
 
-func (m *Manager) Whitelist(publicIP, sourceIP string, port int, force bool) (int32, error)
+func (m *Manager) Whitelist(publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error)
 
-func (m *Manager) WhitelistWithID(id int32, publicIP, sourceIP string, port int, force bool) (int32, error)
+func (m *Manager) WhitelistWithID(id int32, publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error)
     WhitelistWithID applies a mutation with a caller-supplied ID; see
     AssignHostBlockWithID.
 

@@ -32,6 +32,12 @@ paths:
               properties:
                 public_ip: { type: string, format: ipv4 }
                 local_ip: { type: string, format: ipv4 }
+                dry_run:
+                  type: boolean
+                  description: >
+                    If true, write & syntax-check the would-be nft(8) script
+                    to a temp .conf and return its path instead of applying
+                    anything to the live ruleset.
       responses:
         "201":
           description: Created
@@ -55,6 +61,12 @@ paths:
               properties:
                 public_ip: { type: string, format: ipv4 }
                 local_ip: { type: string, format: ipv4 }
+                dry_run:
+                  type: boolean
+                  description: >
+                    If true, write & syntax-check the would-be nft(8) script
+                    to a temp .conf and return its path instead of applying
+                    anything to the live ruleset.
       responses:
         "201":
           description: Created
@@ -84,6 +96,12 @@ paths:
                 local_ip: { type: string, format: ipv4 }
                 local_port: { type: integer, minimum: 0, maximum: 65535 }
                 proto: { type: string, enum: [tcp, udp, icmp, any] }
+                dry_run:
+                  type: boolean
+                  description: >
+                    If true, write & syntax-check the would-be nft(8) script
+                    to a temp .conf and return its path instead of applying
+                    anything to the live ruleset.
       responses:
         "201":
           description: Created
@@ -106,6 +124,12 @@ paths:
               required: [id]
               properties:
                 id: { type: integer, format: int32 }
+                dry_run:
+                  type: boolean
+                  description: >
+                    If true, write & syntax-check the would-be nft(8) script
+                    to a temp .conf and return its path instead of applying
+                    anything to the live ruleset.
       responses:
         "200":
           description: OK
@@ -121,6 +145,8 @@ paths:
                       true if the whole public IP's firewall/rate-limit/
                       logging state was torn down (host-type, or the last
                       remaining port assignment on that IP)
+                  dry_run: { type: boolean }
+                  dry_run_path: { type: string }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /firewall/whitelist:
@@ -219,6 +245,12 @@ paths:
                 public_ip: { type: string, format: ipv4 }
                 rate: { type: integer, minimum: 1, description: packets/second }
                 burst: { type: integer, minimum: 0 }
+                dry_run:
+                  type: boolean
+                  description: >
+                    If true, write & syntax-check the would-be nft(8) script
+                    to a temp .conf and return its path instead of applying
+                    anything to the live ruleset.
       responses:
         "200":
           description: OK
@@ -242,6 +274,12 @@ paths:
               properties:
                 public_ip: { type: string, format: ipv4 }
                 enabled: { type: boolean }
+                dry_run:
+                  type: boolean
+                  description: >
+                    If true, write & syntax-check the would-be nft(8) script
+                    to a temp .conf and return its path instead of applying
+                    anything to the live ruleset.
       responses:
         "200":
           description: OK
@@ -360,11 +398,15 @@ components:
       type: object
       properties:
         id: { type: integer, format: int32 }
+        dry_run: { type: boolean }
+        dry_run_path: { type: string }
 
     StatusResponse:
       type: object
       properties:
         status: { type: string, example: ok }
+        dry_run: { type: boolean }
+        dry_run_path: { type: string }
 
     ACLRequest:
       type: object
@@ -380,6 +422,12 @@ components:
           minimum: 0
           maximum: 65535
           description: "0 = all ports"
+        dry_run:
+          type: boolean
+          description: >
+            If true, write & syntax-check the would-be nft(8) script to a
+            temp .conf and return its path instead of applying anything to
+            the live ruleset.
         force:
           type: boolean
           description: override the redundancy check
