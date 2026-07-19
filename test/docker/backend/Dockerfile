@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /var/run/sshd /var/www \
     && useradd -m -s /bin/bash demo && echo 'demo:demo123' | chpasswd \
+    && useradd -m -s /bin/bash equnix && echo 'equnix:demo123' | chpasswd \
     && sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config \
     && sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh

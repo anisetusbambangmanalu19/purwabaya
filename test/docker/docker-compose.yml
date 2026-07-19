@@ -9,7 +9,7 @@ networks:
   public_net:
     ipam:
       config:
-        - subnet: 203.0.113.0/28
+        - subnet: 203.0.113.0/28 
 
   # "Private" side: genuinely unreachable from outside. The host still
   # gets a directly-connected route to this subnet (any interface with an
@@ -35,6 +35,15 @@ services:
       - NET_ADMIN
     sysctls:
       net.ipv4.ip_forward: 1
+    ports:
+      # Published on the docker HOST's own interfaces (0.0.0.0 by default)
+      # -- this is what actually makes the gateway reachable from your real
+      # LAN, since public_net (203.0.113.0/28) is a docker-internal bridge
+      # your other machines have no route to.
+      #   ssh -p 2200 demo@<this-host-lan-ip>          (or user 'equnix')
+      #   curl http://<this-host-lan-ip>:8090/api/v1/assigned -H "X-Session-Id: x"
+      - "2200:22"
+      - "8090:8080"
     networks:
       public_net:
         ipv4_address: 203.0.113.10

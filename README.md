@@ -289,3 +289,25 @@ port-forwarder, and tears down all four mappings one at a time to
 exercise the cascade rule (no cascade while sibling mappings on the same
 public IP remain; cascade on the last one). Everything is destroyed on
 exit via a trap, successful or not.
+
+**Reaching the gateway from your own LAN.** `public_net` is a
+docker-internal bridge — other machines on your real network have no
+route to it. What actually makes the gateway reachable from elsewhere on
+your LAN is the `ports:` publish in `docker-compose.yml`, bound to the
+docker host's own interfaces (`0.0.0.0` by default, so this includes
+whatever LAN IP that host has):
+
+```sh
+ssh -p 2200 equnix@<docker-host-lan-ip>       # or user 'demo' -- password demo123 (test-only)
+curl http://<docker-host-lan-ip>:8090/api/v1/assigned -H "X-Session-Id: x"
+```
+
+`nftool serve` starts automatically in the gateway's entrypoint (port
+8080 inside the container, published as 8090) — no `docker compose exec`
+needed to start using the HTTP API; it's up as soon as the container is
+healthy. `demo`/`equnix` on the gateway have passwordless `sudo` (this is
+a throwaway test container, not a real deployment target — see BR-07 in
+the FSD on why the real API must never be exposed like this). Both
+backend-b and backend-c also get an `equnix` user for consistency, though
+they're only ever reachable via the gateway's port-forwards, never
+directly.
