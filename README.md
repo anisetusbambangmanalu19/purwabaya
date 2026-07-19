@@ -248,3 +248,44 @@ per-netns, so that's the only way to get two independent "nodes" without
 two machines) — confirming a mutation made on the primary shows up on the
 replica with the identical ID and that the replica doesn't loop the
 forward. Run via `make smoke`.
+
+## Docker end-to-end test
+
+`test/docker/` is a 3-container demo of nftool as a real NAT/firewall
+gateway, not just against the CLI in isolation:
+
+```
+host  ---- public_net (203.0.113.0/28) ---- [gateway: nftool, cap_add NET_ADMIN]
+                                                |
+                                       private_net (10.10.10.0/28, internal: true)
+                                                |
+                                      backend-b (.11)   backend-c (.12)
+                                      (sshd + http, simulated real servers)
+```
+
+- **gateway** runs nftool, built from this repo's own source.
+- **backend-b/backend-c** simulate real servers (sshd + a tiny HTTP
+  responder), reachable *only* through the gateway — `private_net` is
+  `internal: true` (Docker never routes it anywhere else), and each
+  backend's default route points at the gateway container, not Docker's
+  own bridge gateway, exactly like a real backend behind a real NAT
+  gateway routes through it, not around it.
+- The gateway's public IP is reachable from the docker host directly
+  (ordinary bridge network — the same relationship an operator on the
+  same segment as a real gateway would have).
+
+```sh
+cd test/docker
+sudo bash run_test.sh
+```
+
+The script forwards both HTTP (80) and SSH (22) from the gateway's public
+IP to each backend on different ports, confirms the private IPs are
+unreachable from a genuine public-side client (a throwaway container on
+`public_net` — not the docker host itself, which as the bridges' own
+owner keeps some incidental access Docker doesn't fully firewall off),
+blacklists the caller to show this is a firewall and not just a
+port-forwarder, and tears down all four mappings one at a time to
+exercise the cascade rule (no cascade while sibling mappings on the same
+public IP remain; cascade on the last one). Everything is destroyed on
+exit via a trap, successful or not.

@@ -1,0 +1,72 @@
+name: nftool-e2e
+
+networks:
+  # Stand-in "public" side: 203.0.113.0/24 is the IANA TEST-NET-3
+  # documentation range (RFC 5737) -- same convention already used
+  # throughout this repo's own smoke test, never a real routable block.
+  # The docker host reaches it directly (ordinary bridge network), same
+  # as an operator on the same L2/segment as the real gateway would.
+  public_net:
+    ipam:
+      config:
+        - subnet: 203.0.113.0/28
+
+  # "Private" side: genuinely unreachable from outside. The host still
+  # gets a directly-connected route to this subnet (any interface with an
+  # IP implies one), but `internal: true` makes Docker firewall off any
+  # traffic trying to leave this network toward anything else -- so it
+  # only works between containers attached to it (gateway, backend-b,
+  # backend-c), never out to the host's other networks or the internet.
+  # This is what enforces requirement #3 (B/C reachable only through A),
+  # independent of anything nftool itself does.
+  private_net:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.10.10.0/28
+
+services:
+  gateway:
+    build:
+      context: ../..
+      dockerfile: test/docker/gateway/Dockerfile
+    container_name: nftool-e2e-gateway
+    cap_add:
+      - NET_ADMIN
+    sysctls:
+      net.ipv4.ip_forward: 1
+    networks:
+      public_net:
+        ipv4_address: 203.0.113.10
+      private_net:
+        ipv4_address: 10.10.10.10
+    healthcheck:
+      test: ["CMD", "nft", "--version"]
+      interval: 2s
+      retries: 15
+
+  # Simulated "real servers": sshd + a tiny HTTP responder each, so the
+  # e2e test can forward two distinct services through the gateway.
+  backend-b:
+    build: ./backend
+    container_name: nftool-e2e-backend-b
+    hostname: backend-b
+    cap_add:
+      - NET_ADMIN # to point its default route at the gateway, see entrypoint.sh
+    environment:
+      GATEWAY_IP: 10.10.10.10
+    networks:
+      private_net:
+        ipv4_address: 10.10.10.11
+
+  backend-c:
+    build: ./backend
+    container_name: nftool-e2e-backend-c
+    hostname: backend-c
+    cap_add:
+      - NET_ADMIN
+    environment:
+      GATEWAY_IP: 10.10.10.10
+    networks:
+      private_net:
+        ipv4_address: 10.10.10.12
