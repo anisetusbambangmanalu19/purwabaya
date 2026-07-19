@@ -311,3 +311,23 @@ the FSD on why the real API must never be exposed like this). Both
 backend-b and backend-c also get an `equnix` user for consistency, though
 they're only ever reachable via the gateway's port-forwards, never
 directly.
+
+**Testing a public IP other than the gateway's own (203.0.113.10).**
+`run_test.sh` only ever assigns against 203.0.113.10 because that's the
+one IP this compose file actually aliases on the gateway's `eth0`. Assign
+against any *other* address in `203.0.113.0/28` and nftool will accept
+it happily (validation only checks it's a valid IP) and render correct
+DNAT/firewall rules — but nothing will ever answer for that IP, because
+nftool deliberately never touches interface addressing (BR-08). In a
+real deployment that's fine: the upstream router that's been routed the
+IP block delivers those packets to the gateway's one real interface, and
+nftool's rules take it from there. This single-bridge demo has no such
+router, so there's no path for a packet addressed to, say, `203.0.113.12`
+to arrive at all until *something* makes it arrive. For quick testing,
+alias it directly (test-only, not what a real deployment would do):
+
+```sh
+./add-public-ip.sh 203.0.113.12
+docker compose exec gateway nftool assign-host-passthru --public-ip 203.0.113.12 --local-ip 10.10.10.12
+curl http://203.0.113.12/   # -> backend-c
+```
