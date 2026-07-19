@@ -108,6 +108,20 @@ sudo ./nftool assigned --log-file /var/log/nftool/audit.log
 sudo ./nftool serve --log-file /var/log/nftool/audit.log ...
 ```
 
+**Backups.** Every real (non-dry-run) apply snapshots the exact live
+`nftool_nat`/`nftool_filter` state (`nft list table`, not our own re-render)
+to a timestamped file **before** making any change. If the snapshot fails,
+the apply is refused rather than proceeding unbacked-up. Default location
+is `/var/backups/nftool`; override with `--backup-dir path` (or
+`$NFTOOL_BACKUP_DIR`). Restore any snapshot directly with `nft -f`:
+
+```sh
+sudo ./nftool assign-port ... --backup-dir /mnt/backups/nftool
+ls /var/backups/nftool/
+# nftool-backup-20260719T021518.820404742Z.conf
+sudo nft -f /var/backups/nftool/nftool-backup-20260719T021518.820404742Z.conf   # roll back
+```
+
 ## HTTP API
 
 ```sh

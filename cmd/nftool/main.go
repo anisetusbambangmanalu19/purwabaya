@@ -22,20 +22,21 @@ import (
 	"equnix.asia/nftool/internal/replication"
 )
 
-// extractLogFile pulls --log-file (or --log-file=path) out of args, since
-// it applies to every subcommand and isn't part of any individual
-// FlagSet. Falls back to NFTOOL_LOG_FILE, then "" (stderr).
-func extractLogFile(args []string) (logFile string, rest []string) {
+// extractFlag pulls `--name value` (or `--name=value`) out of args and
+// returns the remaining args with it removed. Used for flags that apply
+// to every subcommand (--log-file, --backup-dir) and so aren't part of
+// any individual FlagSet. Falls back to envVar, then "".
+func extractFlag(args []string, name, envVar string) (value string, rest []string) {
 	rest = args
 	for i, a := range args {
-		if a == "--log-file" && i+1 < len(args) {
+		if a == "--"+name && i+1 < len(args) {
 			return args[i+1], append(append([]string{}, args[:i]...), args[i+2:]...)
 		}
-		if v, ok := strings.CutPrefix(a, "--log-file="); ok {
+		if v, ok := strings.CutPrefix(a, "--"+name+"="); ok {
 			return v, append(append([]string{}, args[:i]...), args[i+1:]...)
 		}
 	}
-	return os.Getenv("NFTOOL_LOG_FILE"), rest
+	return os.Getenv(envVar), rest
 }
 
 func main() {
@@ -45,7 +46,8 @@ func main() {
 	}
 
 	cmd := os.Args[1]
-	logFile, args := extractLogFile(os.Args[2:])
+	logFile, args := extractFlag(os.Args[2:], "log-file", "NFTOOL_LOG_FILE")
+	backupDir, args := extractFlag(args, "backup-dir", "NFTOOL_BACKUP_DIR")
 
 	logger, closer, err := auditlog.Open(logFile)
 	if err != nil {
@@ -55,6 +57,9 @@ func main() {
 	defer closer.Close()
 
 	mgr := manager.New()
+	if backupDir != "" {
+		mgr.SetBackupDir(backupDir)
+	}
 	start := time.Now()
 
 	switch cmd {
@@ -107,6 +112,11 @@ Usage: nftool <command> [flags]
 --log-file path (usable with any command, or $NFTOOL_LOG_FILE) sends the
 audit log (every command/HTTP call, with session id and outcome — brief
 §9) to a file instead of stderr.
+
+--backup-dir path (usable with any command, or $NFTOOL_BACKUP_DIR;
+default /var/backups/nftool) is where every real (non-dry-run) apply
+snapshots the current live ruleset to before making any change. If the
+snapshot fails, the apply is refused rather than proceeding unbacked-up.
 
 Commands (mutating ones take --dry-run: write & syntax-check the would-be
 nft(8) script to a temp .conf for review, without touching the live ruleset):

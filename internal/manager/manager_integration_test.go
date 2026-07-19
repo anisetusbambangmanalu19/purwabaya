@@ -23,7 +23,9 @@ func newTestManager(t *testing.T) *Manager {
 		nftx.DeleteTables()
 	})
 	nftx.DeleteTables() // clean slate in case a prior run left tables behind
-	return New()
+	m := New()
+	m.SetBackupDir(t.TempDir()) // don't litter /var/backups/nftool from tests
+	return m
 }
 
 func rulesetContains(t *testing.T, substr string) bool {

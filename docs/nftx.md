@@ -21,6 +21,10 @@ const (
 	FilterTable = "nftool_filter"
 	ManagedSet  = "managed_ips"
 )
+const DefaultBackupDir = "/var/backups/nftool"
+    DefaultBackupDir is where Backup writes snapshots when the caller hasn't
+    configured a different directory.
+
 
 FUNCTIONS
 
@@ -28,6 +32,15 @@ func Apply(script string) error
     Apply feeds an nft(8) script to `nft -f -` (read from stdin), which loads it
     as a single atomic transaction: either the whole script applies, or none of
     it does. Requires CAP_NET_ADMIN (root).
+
+func Backup(dir string) (path string, err error)
+    Backup snapshots the current live state of both nftool tables — the verbatim
+    `nft list table` output, not our own re-render — to a timestamped file under
+    dir, and returns its path. This is meant to run immediately before every
+    real Apply, so a bad change can be rolled back with `nft -f <backup>`.
+    If neither table exists yet (fresh install, nothing applied so far),
+    it still writes an (empty) marker file rather than erroring, so callers can
+    rely on Backup always succeeding when dir is writable.
 
 func CheckSyntax(path string) error
     CheckSyntax validates an nft(8) script with `nft -c -f` (check mode):

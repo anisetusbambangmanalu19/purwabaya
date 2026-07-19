@@ -74,6 +74,12 @@ func (m *Manager) GetAssignedIPs() ([]model.AssignedIPSummary, error)
 
 func (m *Manager) GetFirewallList(publicIP string) ([]model.ACLEntry, error)
 
+func (m *Manager) SetBackupDir(dir string)
+    SetBackupDir overrides where Backup snapshots go before every real apply
+    (see save). Call this once during startup, before any concurrent use of the
+    Manager (CLI dispatch / HTTP serving begins) — backupDir is read without
+    locking, same as any other one-time process config.
+
 func (m *Manager) SetRateLimit(publicIP string, ratePerSecond, burst int, dryRun bool) (string, error)
 
 func (m *Manager) Whitelist(publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error)

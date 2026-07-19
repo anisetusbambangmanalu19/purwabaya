@@ -143,6 +143,26 @@ func WriteDryRun(script string) (path string, err error) {
 	return path, nil
 }
 
+// listTableRaw returns `nft list table ip <name>` verbatim, or "" if the
+// table doesn't exist yet. Used by Backup to snapshot exactly what's live
+// (not our own re-render) before a real Apply.
+func listTableRaw(table string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "nft", "list", "table", "ip", table)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if strings.Contains(stderr.String(), "No such file or directory") {
+			return "", nil
+		}
+		return "", fmt.Errorf("nft list table ip %s: %w: %s", table, err, stderr.String())
+	}
+	return stdout.String(), nil
+}
+
 // ListRuleset returns `nft list ruleset` output, for debugging/verification.
 func ListRuleset() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

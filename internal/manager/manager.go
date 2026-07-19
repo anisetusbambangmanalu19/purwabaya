@@ -18,11 +18,20 @@ import (
 )
 
 type Manager struct {
-	mu sync.Mutex
+	mu        sync.Mutex
+	backupDir string
 }
 
 func New() *Manager {
-	return &Manager{}
+	return &Manager{backupDir: nftx.DefaultBackupDir}
+}
+
+// SetBackupDir overrides where Backup snapshots go before every real
+// apply (see save). Call this once during startup, before any concurrent
+// use of the Manager (CLI dispatch / HTTP serving begins) — backupDir is
+// read without locking, same as any other one-time process config.
+func (m *Manager) SetBackupDir(dir string) {
+	m.backupDir = dir
 }
 
 func (m *Manager) load() (nftx.State, error) {
@@ -34,10 +43,13 @@ func (m *Manager) load() (nftx.State, error) {
 }
 
 // save renders the full desired state and, unless dryRun is set, applies
-// it to the kernel. In dry-run mode nothing is applied — the rendered
-// script is written to a temp .conf file and syntax-checked (never
-// touching the live ruleset), and its path is returned so the caller can
-// review it before repeating the same call without dryRun.
+// it to the kernel. Every real apply is preceded by a snapshot of the
+// current live state to backupDir (nftx.Backup) — if that snapshot fails,
+// the apply is refused rather than proceeding unbacked-up. In dry-run
+// mode nothing is applied — the rendered script is written to a temp
+// .conf file and syntax-checked (never touching the live ruleset), and
+// its path is returned so the caller can review it before repeating the
+// same call without dryRun.
 func (m *Manager) save(st nftx.State, dryRun bool) (dryRunPath string, err error) {
 	script, err := nftx.Render(st)
 	if err != nil {
@@ -49,6 +61,9 @@ func (m *Manager) save(st nftx.State, dryRun bool) (dryRunPath string, err error
 			return path, newErr(ErrInternal, "%v", err)
 		}
 		return path, nil
+	}
+	if _, err := nftx.Backup(m.backupDir); err != nil {
+		return "", newErr(ErrInternal, "backup before apply failed, refusing to apply: %v", err)
 	}
 	if err := nftx.Apply(script); err != nil {
 		return "", newErr(ErrInternal, "apply ruleset: %v", err)
