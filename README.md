@@ -255,79 +255,80 @@ forward. Run via `make smoke`.
 gateway, not just against the CLI in isolation:
 
 ```
-host  ---- public_net (203.0.113.0/28) ---- [gateway: nftool, cap_add NET_ADMIN]
-                                                |
-                                       private_net (10.10.10.0/28, internal: true)
-                                                |
-                                      backend-b (.11)   backend-c (.12)
-                                      (sshd + http, simulated real servers)
+LAN (192.168.1.0/24)  ---- public_net (ipvlan on wlp1s0) ---- [gateway: nftool, cap_add NET_ADMIN]
+                                                                  |
+                                                         private_net (10.10.10.0/28, internal: true)
+                                                                  |
+                                                       backend-b (.11)   backend-c (.12)
+                                                       (sshd + http, simulated real servers)
 ```
 
-- **gateway** runs nftool, built from this repo's own source.
+- **gateway** runs nftool, built from this repo's own source, and gets a
+  genuine LAN address (`192.168.1.240`) via `public_net`'s `ipvlan`
+  driver — a real L2 presence on the host's own physical interface, not
+  a docker-internal bridge behind a NAT/port-publish. `ipvlan` rather
+  than `macvlan` specifically because most WiFi parents (common for a
+  dev box) silently drop macvlan's per-container MAC addresses; ipvlan
+  shares the parent's MAC.
 - **backend-b/backend-c** simulate real servers (sshd + a tiny HTTP
   responder), reachable *only* through the gateway — `private_net` is
   `internal: true` (Docker never routes it anywhere else), and each
   backend's default route points at the gateway container, not Docker's
   own bridge gateway, exactly like a real backend behind a real NAT
   gateway routes through it, not around it.
-- The gateway's public IP is reachable from the docker host directly
-  (ordinary bridge network — the same relationship an operator on the
-  same segment as a real gateway would have).
+
+**`docker-compose.yml`'s `parent: wlp1s0` and `subnet: 192.168.1.0/24`
+are this host's actual LAN interface/subnet — edit both to match yours
+before use** (`ip route show default` tells you the interface; pick an
+IP in your subnet that's actually free).
 
 ```sh
 cd test/docker
 sudo bash run_test.sh
 ```
 
-The script forwards both HTTP (80) and SSH (22) from the gateway's public
-IP to each backend on different ports, confirms the private IPs are
+The script forwards both HTTP (80) and SSH (22) from the gateway's real
+LAN IP to each backend on different ports, confirms the private IPs are
 unreachable from a genuine public-side client (a throwaway container on
-`public_net` — not the docker host itself, which as the bridges' own
-owner keeps some incidental access Docker doesn't fully firewall off),
-blacklists the caller to show this is a firewall and not just a
+`public_net` — a real security boundary, since `private_net` is a
+completely separate Docker network that client has no route to either
+way), blacklists the caller to show this is a firewall and not just a
 port-forwarder, and tears down all four mappings one at a time to
 exercise the cascade rule (no cascade while sibling mappings on the same
 public IP remain; cascade on the last one). Everything is destroyed on
-exit via a trap, successful or not.
-
-**Reaching the gateway from your own LAN.** `public_net` is a
-docker-internal bridge — other machines on your real network have no
-route to it. What actually makes the gateway reachable from elsewhere on
-your LAN is the `ports:` publish in `docker-compose.yml`, bound to the
-docker host's own interfaces (`0.0.0.0` by default, so this includes
-whatever LAN IP that host has):
+exit via a trap, successful or not — including a host-side `ipvlan` shim
+interface the script creates purely so the docker host itself (which,
+per a well-known ipvlan/macvlan limitation, can't otherwise reach its own
+ipvlan children) can run these checks; a real separate LAN machine has
+no such problem and needs no shim, just:
 
 ```sh
-ssh -p 2200 equnix@<docker-host-lan-ip>       # or user 'demo' -- password demo123 (test-only)
-curl http://<docker-host-lan-ip>:8090/api/v1/assigned -H "X-Session-Id: x"
+ssh equnix@192.168.1.240                      # or user 'demo' -- password demo123 (test-only)
+curl http://192.168.1.240:8080/api/v1/assigned -H "X-Session-Id: x"
 ```
 
-`nftool serve` starts automatically in the gateway's entrypoint (port
-8080 inside the container, published as 8090) — no `docker compose exec`
-needed to start using the HTTP API; it's up as soon as the container is
-healthy. `demo`/`equnix` on the gateway have passwordless `sudo` (this is
-a throwaway test container, not a real deployment target — see BR-07 in
-the FSD on why the real API must never be exposed like this). Both
-backend-b and backend-c also get an `equnix` user for consistency, though
-they're only ever reachable via the gateway's port-forwards, never
-directly.
+`nftool serve` starts automatically in the gateway's entrypoint — no
+`docker compose exec` needed to start using the HTTP API; it's up as
+soon as the container is healthy. `demo`/`equnix` on the gateway have
+passwordless `sudo` (this is a throwaway test container, not a real
+deployment target — see BR-07 in the FSD on why the real API must never
+be exposed like this). Both backend-b and backend-c also get an `equnix`
+user for consistency, though they're only ever reachable via the
+gateway's port-forwards, never directly.
 
-**Testing a public IP other than the gateway's own (203.0.113.10).**
-`run_test.sh` only ever assigns against 203.0.113.10 because that's the
-one IP this compose file actually aliases on the gateway's `eth0`. Assign
-against any *other* address in `203.0.113.0/28` and nftool will accept
-it happily (validation only checks it's a valid IP) and render correct
-DNAT/firewall rules — but nothing will ever answer for that IP, because
-nftool deliberately never touches interface addressing (BR-08). In a
-real deployment that's fine: the upstream router that's been routed the
-IP block delivers those packets to the gateway's one real interface, and
-nftool's rules take it from there. This single-bridge demo has no such
-router, so there's no path for a packet addressed to, say, `203.0.113.12`
-to arrive at all until *something* makes it arrive. For quick testing,
-alias it directly (test-only, not what a real deployment would do):
-
-```sh
-./add-public-ip.sh 203.0.113.12
-docker compose exec gateway nftool assign-host-passthru --public-ip 203.0.113.12 --local-ip 10.10.10.12
-curl http://203.0.113.12/   # -> backend-c
-```
+**Why not just assign a second public IP without touching interface
+config at all?** nftool deliberately never does (BR-08) — a real
+deployment relies on the upstream router already routing the block to
+the gateway's one interface before nftool's rules ever see the packet.
+Reproducing that *without* an alias inside this demo would need proxy
+ARP, which turns out not to work in either Docker networking mode
+available here: Docker's bridge driver locks the per-interface
+`proxy_arp` sysctl unless set through a driver-specific mechanism that
+didn't take effect in testing; `ipvlan`/`macvlan` bypass classic ARP
+proxying entirely by design (the driver delivers frames per-slave via
+its own internal table, not a shared broadcast domain). Both was
+confirmed by hand, not assumed. This isn't a real limitation outside a
+nested container sandbox — on the bare-metal/VM box nftool actually
+targets, proxy ARP works normally, same as any real NAT gateway software.
+This demo therefore only exercises the gateway's own aliased IP
+(`192.168.1.240`).

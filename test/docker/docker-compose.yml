@@ -1,15 +1,27 @@
 name: nftool-e2e
 
 networks:
-  # Stand-in "public" side: 203.0.113.0/24 is the IANA TEST-NET-3
-  # documentation range (RFC 5737) -- same convention already used
-  # throughout this repo's own smoke test, never a real routable block.
-  # The docker host reaches it directly (ordinary bridge network), same
-  # as an operator on the same L2/segment as the real gateway would.
+  # Real LAN side: ipvlan (not the default bridge driver) gives the
+  # gateway a genuine L2 presence directly on the host's own physical
+  # interface -- a real 192.168.1.x address, reachable from any other
+  # machine on the LAN, no docker port-publishing, no Docker bridge
+  # involved at all. ipvlan (not macvlan) specifically because the parent
+  # here is WiFi: macvlan assigns each container its own MAC, which most
+  # WiFi APs silently drop as unassociated; ipvlan shares the parent's MAC
+  # (L2 mode gives each container its own IP), so the AP has no reason to
+  # care.
+  #
+  # PARENT INTERFACE AND SUBNET ARE HOST-SPECIFIC. Set these to match
+  # your actual LAN before use:
   public_net:
+    driver: ipvlan
+    driver_opts:
+      parent: wlp1s0
+      ipvlan_mode: l2
     ipam:
       config:
-        - subnet: 203.0.113.0/28 
+        - subnet: 192.168.1.0/24
+          gateway: 192.168.1.1
 
   # "Private" side: genuinely unreachable from outside. The host still
   # gets a directly-connected route to this subnet (any interface with an
@@ -35,18 +47,15 @@ services:
       - NET_ADMIN
     sysctls:
       net.ipv4.ip_forward: 1
-    ports:
-      # Published on the docker HOST's own interfaces (0.0.0.0 by default)
-      # -- this is what actually makes the gateway reachable from your real
-      # LAN, since public_net (203.0.113.0/28) is a docker-internal bridge
-      # your other machines have no route to.
-      #   ssh -p 2200 demo@<this-host-lan-ip>          (or user 'equnix')
-      #   curl http://<this-host-lan-ip>:8090/api/v1/assigned -H "X-Session-Id: x"
-      - "2200:22"
-      - "8090:8080"
+    # No `ports:` -- with ipvlan the gateway already has a real, directly
+    # reachable LAN address (no docker bridge/proxy in the way to publish
+    # through). SSH (22) and the nftool HTTP API (8080) are reachable
+    # straight at that address:
+    #   ssh equnix@192.168.1.240                          (or user 'demo')
+    #   curl http://192.168.1.240:8080/api/v1/assigned -H "X-Session-Id: x"
     networks:
       public_net:
-        ipv4_address: 203.0.113.10
+        ipv4_address: 192.168.1.240
       private_net:
         ipv4_address: 10.10.10.10
     healthcheck:
