@@ -1,0 +1,22 @@
+[Unit]
+Description=purwabaya - public-IP NAT & per-IP firewall gateway (nftables)
+Documentation=https://gitlab.equnix.asia:8820/equnix/nftools
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# nft(8) needs root / CAP_NET_ADMIN; adjust --addr/--replicas/--mode/--node-id
+# as needed, or drop an override in /etc/systemd/system/purwabaya.service.d/.
+ExecStart=/usr/local/bin/purwabaya serve --addr :8080 \
+    --log-file /var/log/purwabaya/audit.log \
+    --backup-dir /var/backups/purwabaya
+ExecStartPre=/bin/mkdir -p /var/log/purwabaya /var/backups/purwabaya
+Restart=on-failure
+RestartSec=2
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

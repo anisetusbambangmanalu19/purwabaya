@@ -2,7 +2,7 @@ GOWORK ?= off
 BIN     := purwabaya
 PKG     := equnix.asia/purwabaya/cmd/purwabaya
 
-.PHONY: build test vet smoke clean install docs
+.PHONY: build test vet smoke clean install install-service docs
 
 build:
 	GOWORK=$(GOWORK) go build -o $(BIN) $(PKG)
@@ -24,6 +24,12 @@ smoke: build
 
 install: build
 	install -m 0755 $(BIN) /usr/local/bin/$(BIN)
+
+# Installs the systemd unit and reloads the daemon. Does not enable/start it
+# -- run `systemctl enable --now purwabaya` yourself once configured.
+install-service: install
+	install -m 0644 deploy/systemd/purwabaya.service /etc/systemd/system/purwabaya.service
+	systemctl daemon-reload
 
 docs:
 	bash scripts/gen_docs.sh

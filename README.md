@@ -195,6 +195,31 @@ re-creating something that already exists, so a replica that's been down
 long enough to fully diverge should be rebuilt from scratch rather than
 resynced.
 
+## Running as a systemd service
+
+```sh
+sudo make install          # builds + installs /usr/local/bin/purwabaya
+sudo make install-service  # installs deploy/systemd/purwabaya.service, daemon-reload
+sudo systemctl enable --now purwabaya
+sudo systemctl status purwabaya
+journalctl -u purwabaya -f
+```
+
+The unit runs `purwabaya serve --addr :8080 --log-file /var/log/purwabaya/audit.log
+--backup-dir /var/backups/purwabaya` (creating both directories on start),
+restarts on failure, and grants `CAP_NET_ADMIN` via `AmbientCapabilities`
+rather than running the whole process as an unconstrained root shell. Edit
+`deploy/systemd/purwabaya.service` before installing (or drop an override in
+`/etc/systemd/system/purwabaya.service.d/`) to set `--replicas`, `--mode`, or
+`--node-id` for a mainwall primary/replica pair. Reapply after any change:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl restart purwabaya
+```
+
+To remove: `sudo systemctl disable --now purwabaya && sudo rm /etc/systemd/system/purwabaya.service && sudo systemctl daemon-reload`.
+
 ## nftables layout
 
 ```
