@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"equnix.asia/nftool/internal/model"
+	"equnix.asia/purwabaya/internal/model"
 )
 
 // nft rule comments are capped at 128 bytes by the kernel, so app metadata

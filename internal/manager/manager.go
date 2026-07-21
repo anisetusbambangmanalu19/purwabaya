@@ -1,4 +1,4 @@
-// Package manager implements nftool's business logic: the 10 functions
+// Package manager implements purwabaya's business logic: the 10 functions
 // from the brief (assign/deassign, firewall exceptions, rate-limit,
 // logging, listing). It owns validation, cascade/redundancy rules, and
 // drives nftx: load the current desired-state from the live kernel
@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"equnix.asia/nftool/internal/model"
-	"equnix.asia/nftool/internal/nftx"
+	"equnix.asia/purwabaya/internal/model"
+	"equnix.asia/purwabaya/internal/nftx"
 )
 
 type Manager struct {

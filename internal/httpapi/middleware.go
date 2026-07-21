@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"equnix.asia/nftool/internal/replication"
+	"equnix.asia/purwabaya/internal/replication"
 )
 
 // sessionMiddleware enforces FR-18: every request must carry a non-empty

@@ -1,4 +1,4 @@
-# nftool
+# purwabaya
 
 Public-IP NAT & per-public-IP firewall gateway on top of Linux **nftables**.
 Manages NAT (host-dedicated or per-port) and default-deny firewall policy
@@ -8,7 +8,7 @@ orchestrator (e.g. "Caraka Cloud").
 ## Architecture in one paragraph
 
 There is no database. The live kernel `nf_tables` ruleset *is* the only
-state nftool has. Every mutation (assign, whitelist, rate-limit, ...)
+state purwabaya has. Every mutation (assign, whitelist, rate-limit, ...)
 reads the current ruleset back (`nft -j list table`), decoding small
 metadata packed into each rule's `comment` field (ID, type, proto,
 created-at — capped at 128 bytes by the kernel, so only what can't be
@@ -36,7 +36,7 @@ Caller (CLI or HTTP) -> Manager (validation, cascade/redundancy rules)
 ## Build
 
 ```sh
-make build       # -> ./nftool
+make build       # -> ./purwabaya
 make test        # unit-level (skips anything needing root)
 make test-root   # full test suite, including real-kernel integration tests
 make smoke       # end-to-end acceptance test (see below)
@@ -49,21 +49,21 @@ Every HTTP API function has a 1:1 CLI subcommand, useful for manual testing
 independent of the HTTP layer:
 
 ```sh
-sudo ./nftool assign-host-block --public-ip 203.0.113.10 --local-ip 10.0.0.10
-sudo ./nftool assign-host-passthru --public-ip 203.0.113.20 --local-ip 10.0.0.20
-sudo ./nftool assign-port --public-ip 203.0.113.30 --public-port 8080 \
+sudo ./purwabaya assign-host-block --public-ip 203.0.113.10 --local-ip 10.0.0.10
+sudo ./purwabaya assign-host-passthru --public-ip 203.0.113.20 --local-ip 10.0.0.20
+sudo ./purwabaya assign-port --public-ip 203.0.113.30 --public-port 8080 \
     --local-ip 10.0.0.30 --local-port 80 --proto tcp
-sudo ./nftool whitelist --public-ip 203.0.113.10 --source-ip 198.51.100.5
-sudo ./nftool blacklist --public-ip 203.0.113.20 --source-ip 198.51.100.9
-sudo ./nftool firewall-list --public-ip 203.0.113.10
-sudo ./nftool assigned
-sudo ./nftool rate-limit --public-ip 203.0.113.10 --rate 500 --burst 100
-sudo ./nftool logging --public-ip 203.0.113.10 --enabled true
-sudo ./nftool deassign --id <id>
+sudo ./purwabaya whitelist --public-ip 203.0.113.10 --source-ip 198.51.100.5
+sudo ./purwabaya blacklist --public-ip 203.0.113.20 --source-ip 198.51.100.9
+sudo ./purwabaya firewall-list --public-ip 203.0.113.10
+sudo ./purwabaya assigned
+sudo ./purwabaya rate-limit --public-ip 203.0.113.10 --rate 500 --burst 100
+sudo ./purwabaya logging --public-ip 203.0.113.10 --enabled true
+sudo ./purwabaya deassign --id <id>
 ```
 
 All commands print JSON to stdout; errors print `{"error","code"}` to
-stdout and exit 1. `nftool -h` lists every flag.
+stdout and exit 1. `purwabaya -h` lists every flag.
 
 **Dry run.** Every mutating command takes `--dry-run`: it computes the full
 would-be `nft(8)` script, syntax-checks it with `nft -c -f` (never touching
@@ -71,10 +71,10 @@ the live ruleset), writes it to a temp `.conf` file, and returns that path
 instead of applying anything —
 
 ```sh
-sudo ./nftool assign-port --public-ip 203.0.113.30 --public-port 8080 \
+sudo ./purwabaya assign-port --public-ip 203.0.113.30 --public-port 8080 \
     --local-ip 10.0.0.30 --local-port 80 --proto tcp --dry-run
-# {"id": 5, "dry_run": true, "dry_run_path": "/tmp/nftool-dryrun-....conf"}
-cat /tmp/nftool-dryrun-....conf   # review, then re-run the same command without --dry-run
+# {"id": 5, "dry_run": true, "dry_run_path": "/tmp/purwabaya-dryrun-....conf"}
+cat /tmp/purwabaya-dryrun-....conf   # review, then re-run the same command without --dry-run
 ```
 
 The file opens with a unified diff against the *current* live ruleset (as
@@ -95,37 +95,37 @@ change before applying anything:
 #  	}
 # --- end diff ---
 
-add table ip nftool_nat
+add table ip purwabaya_nat
 ...full script follows...
 ```
 
-**Audit log.** `--log-file path` (or `$NFTOOL_LOG_FILE`) sends nftool's
+**Audit log.** `--log-file path` (or `$PURWABAYA_LOG_FILE`) sends purwabaya's
 audit trail — every CLI command or HTTP call, with session id and outcome,
 per brief §9 — to a file instead of stderr:
 
 ```sh
-sudo ./nftool assigned --log-file /var/log/nftool/audit.log
-sudo ./nftool serve --log-file /var/log/nftool/audit.log ...
+sudo ./purwabaya assigned --log-file /var/log/purwabaya/audit.log
+sudo ./purwabaya serve --log-file /var/log/purwabaya/audit.log ...
 ```
 
 **Backups.** Every real (non-dry-run) apply snapshots the exact live
-`nftool_nat`/`nftool_filter` state (`nft list table`, not our own re-render)
+`purwabaya_nat`/`purwabaya_filter` state (`nft list table`, not our own re-render)
 to a timestamped file **before** making any change. If the snapshot fails,
 the apply is refused rather than proceeding unbacked-up. Default location
-is `/var/backups/nftool`; override with `--backup-dir path` (or
-`$NFTOOL_BACKUP_DIR`). Restore any snapshot directly with `nft -f`:
+is `/var/backups/purwabaya`; override with `--backup-dir path` (or
+`$PURWABAYA_BACKUP_DIR`). Restore any snapshot directly with `nft -f`:
 
 ```sh
-sudo ./nftool assign-port ... --backup-dir /mnt/backups/nftool
-ls /var/backups/nftool/
-# nftool-backup-20260719T021518.820404742Z.conf
-sudo nft -f /var/backups/nftool/nftool-backup-20260719T021518.820404742Z.conf   # roll back
+sudo ./purwabaya assign-port ... --backup-dir /mnt/backups/purwabaya
+ls /var/backups/purwabaya/
+# purwabaya-backup-20260719T021518.820404742Z.conf
+sudo nft -f /var/backups/purwabaya/purwabaya-backup-20260719T021518.820404742Z.conf   # roll back
 ```
 
 ## HTTP API
 
 ```sh
-sudo ./nftool serve --addr :8080 \
+sudo ./purwabaya serve --addr :8080 \
     --replicas http://mainwall-2:8080 --mode eventual --node-id primary
 ```
 
@@ -158,7 +158,7 @@ status, and duration, satisfying brief §9's "record which session did X".
 ### Session header (not authentication)
 
 Every request must carry `X-Session-Id: <opaque string>`; a missing/empty
-header is rejected with `400`. **This is presence-only** — nftool does not
+header is rejected with `400`. **This is presence-only** — purwabaya does not
 verify who holds that session id. It exists purely for audit ("which
 session did X"), matching every mutation. Real access control is
 network-level.
@@ -198,11 +198,11 @@ resynced.
 ## nftables layout
 
 ```
-table ip nftool_nat {
+table ip purwabaya_nat {
     chain prerouting  { type nat hook prerouting  priority -100; }  # DNAT
     chain postrouting { type nat hook postrouting priority  100; }  # SNAT
 }
-table ip nftool_filter {
+table ip purwabaya_filter {
     set managed_ips { type ipv4_addr; }
     chain inbound {
         type filter hook prerouting priority -110;   # BEFORE dstnat (-100)
@@ -225,7 +225,7 @@ exact rule text per case (host block/passthru, per-port tcp/udp/icmp/any).
 - Rules are in-memory to the kernel only; they do not survive a reboot
   natively. If you want that, have your init system re-run the CLI's
   assign calls at boot, or point `/etc/nftables.conf`'s `include` at a
-  snapshot — nftool itself doesn't manage persistence across reboots.
+  snapshot — purwabaya itself doesn't manage persistence across reboots.
 - Rate-limit is a blunt volumetric guard (`limit rate over N/second burst
   M`), not per-source-IP or adaptive.
 - Logging only records dropped packets (rate-limit or blacklist drops),
@@ -251,11 +251,11 @@ forward. Run via `make smoke`.
 
 ## Docker end-to-end test
 
-`test/docker/` is a 3-container demo of nftool as a real NAT/firewall
+`test/docker/` is a 3-container demo of purwabaya as a real NAT/firewall
 gateway, not just against the CLI in isolation:
 
 ```
-LAN (192.168.1.0/24)  ---- public_net (ipvlan on wlp1s0) ---- [gateway: nftool, cap_add NET_ADMIN]
+LAN (192.168.1.0/24)  ---- public_net (ipvlan on wlp1s0) ---- [gateway: purwabaya, cap_add NET_ADMIN]
                                                                   |
                                                          private_net (10.10.10.0/28, internal: true)
                                                                   |
@@ -263,7 +263,7 @@ LAN (192.168.1.0/24)  ---- public_net (ipvlan on wlp1s0) ---- [gateway: nftool, 
                                                        (sshd + http, simulated real servers)
 ```
 
-- **gateway** runs nftool, built from this repo's own source, and gets a
+- **gateway** runs purwabaya, built from this repo's own source, and gets a
   genuine LAN address (`192.168.1.240`) via `public_net`'s `ipvlan`
   driver — a real L2 presence on the host's own physical interface, not
   a docker-internal bridge behind a NAT/port-publish. `ipvlan` rather
@@ -307,7 +307,7 @@ ssh equnix@192.168.1.240                      # or user 'demo' -- password demo1
 curl http://192.168.1.240:8080/api/v1/assigned -H "X-Session-Id: x"
 ```
 
-`nftool serve` starts automatically in the gateway's entrypoint — no
+`purwabaya serve` starts automatically in the gateway's entrypoint — no
 `docker compose exec` needed to start using the HTTP API; it's up as
 soon as the container is healthy. `demo`/`equnix` on the gateway have
 passwordless `sudo` (this is a throwaway test container, not a real
@@ -317,9 +317,9 @@ user for consistency, though they're only ever reachable via the
 gateway's port-forwards, never directly.
 
 **Why not just assign a second public IP without touching interface
-config at all?** nftool deliberately never does (BR-08) — a real
+config at all?** purwabaya deliberately never does (BR-08) — a real
 deployment relies on the upstream router already routing the block to
-the gateway's one interface before nftool's rules ever see the packet.
+the gateway's one interface before purwabaya's rules ever see the packet.
 Reproducing that *without* an alias inside this demo would need proxy
 ARP, which turns out not to work in either Docker networking mode
 available here: Docker's bridge driver locks the per-interface
@@ -328,7 +328,7 @@ didn't take effect in testing; `ipvlan`/`macvlan` bypass classic ARP
 proxying entirely by design (the driver delivers frames per-slave via
 its own internal table, not a shared broadcast domain). Both was
 confirmed by hand, not assumed. This isn't a real limitation outside a
-nested container sandbox — on the bare-metal/VM box nftool actually
+nested container sandbox — on the bare-metal/VM box purwabaya actually
 targets, proxy ARP works normally, same as any real NAT gateway software.
 This demo therefore only exercises the gateway's own aliased IP
 (`192.168.1.240`).

@@ -1,27 +1,27 @@
-# equnix.asia/nftool/internal/nftx
+# equnix.asia/purwabaya/internal/nftx
 
 ```text
-package nftx // import "equnix.asia/nftool/internal/nftx"
+package nftx // import "equnix.asia/purwabaya/internal/nftx"
 
-Package nftx renders nftool's desired state (assignments, ACL entries,
+Package nftx renders purwabaya's desired state (assignments, ACL entries,
 per-IP settings) into an nft(8) script, and applies it to the live ruleset via
 `nft -f -`. There is no separate database: the live kernel ruleset itself is
 the only source of truth. App-level metadata that can't be reconstructed from
 a rule's own match/verdict expressions (ID, created_at, assignment type/proto,
 ACL action/auto-created) is packed into that rule's nft `comment` field (capped
 at 128 bytes by the kernel), and read back by LoadState via `nft -j list table`.
-Every mutation re-renders the *entire* nftool_nat/nftool_filter tables from
-scratch and reloads them atomically, so there is never partial or inconsistent
-state to reason about.
+Every mutation re-renders the *entire* purwabaya_nat/purwabaya_filter tables
+from scratch and reloads them atomically, so there is never partial or
+inconsistent state to reason about.
 
 CONSTANTS
 
 const (
-	NatTable    = "nftool_nat"
-	FilterTable = "nftool_filter"
+	NatTable    = "purwabaya_nat"
+	FilterTable = "purwabaya_filter"
 	ManagedSet  = "managed_ips"
 )
-const DefaultBackupDir = "/var/backups/nftool"
+const DefaultBackupDir = "/var/backups/purwabaya"
     DefaultBackupDir is where Backup writes snapshots when the caller hasn't
     configured a different directory.
 
@@ -34,13 +34,13 @@ func Apply(script string) error
     it does. Requires CAP_NET_ADMIN (root).
 
 func Backup(dir string) (path string, err error)
-    Backup snapshots the current live state of both nftool tables — the verbatim
-    `nft list table` output, not our own re-render — to a timestamped file under
-    dir, and returns its path. This is meant to run immediately before every
-    real Apply, so a bad change can be rolled back with `nft -f <backup>`.
-    If neither table exists yet (fresh install, nothing applied so far),
-    it still writes an (empty) marker file rather than erroring, so callers can
-    rely on Backup always succeeding when dir is writable.
+    Backup snapshots the current live state of both purwabaya tables — the
+    verbatim `nft list table` output, not our own re-render — to a timestamped
+    file under dir, and returns its path. This is meant to run immediately
+    before every real Apply, so a bad change can be rolled back with `nft -f
+    <backup>`. If neither table exists yet (fresh install, nothing applied
+    so far), it still writes an (empty) marker file rather than erroring,
+    so callers can rely on Backup always succeeding when dir is writable.
 
 func CheckSyntax(path string) error
     CheckSyntax validates an nft(8) script with `nft -c -f` (check mode):
@@ -49,9 +49,9 @@ func CheckSyntax(path string) error
     than only discovered on a later real Apply.
 
 func DeleteTables() error
-    DeleteTables removes both nftool tables entirely (used for a clean teardown
-    / test reset). Ignores "no such file" errors so it's safe to call when the
-    tables don't exist yet.
+    DeleteTables removes both purwabaya tables entirely (used for a clean
+    teardown / test reset). Ignores "no such file" errors so it's safe to call
+    when the tables don't exist yet.
 
 func ListRuleset() (string, error)
     ListRuleset returns `nft list ruleset` output, for debugging/verification.
@@ -95,6 +95,6 @@ type State struct {
 
 func LoadState() (State, error)
     LoadState reconstructs the full desired-state model by reading back the live
-    kernel ruleset: it is the only "database" nftool has.
+    kernel ruleset: it is the only "database" purwabaya has.
 
 ```

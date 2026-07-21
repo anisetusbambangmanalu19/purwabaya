@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"equnix.asia/nftool/internal/model"
+	"equnix.asia/purwabaya/internal/model"
 )
 
 // jItem is one element of the top-level "nftables" array in `nft -j`
@@ -98,7 +98,7 @@ func asInt(v any) (int, bool) {
 }
 
 // LoadState reconstructs the full desired-state model by reading back the
-// live kernel ruleset: it is the only "database" nftool has.
+// live kernel ruleset: it is the only "database" purwabaya has.
 func LoadState() (State, error) {
 	natRules, err := listTableJSON(NatTable)
 	if err != nil {

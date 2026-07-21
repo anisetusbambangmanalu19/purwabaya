@@ -11,9 +11,9 @@ import (
 	"net/http"
 	"os"
 
-	"equnix.asia/nftool/internal/manager"
-	"equnix.asia/nftool/internal/model"
-	"equnix.asia/nftool/internal/replication"
+	"equnix.asia/purwabaya/internal/manager"
+	"equnix.asia/purwabaya/internal/model"
+	"equnix.asia/purwabaya/internal/replication"
 )
 
 type Server struct {

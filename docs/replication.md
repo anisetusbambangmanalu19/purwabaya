@@ -1,9 +1,9 @@
-# equnix.asia/nftool/internal/replication
+# equnix.asia/purwabaya/internal/replication
 
 ```text
-package replication // import "equnix.asia/nftool/internal/replication"
+package replication // import "equnix.asia/purwabaya/internal/replication"
 
-Package replication forwards every mutating nftool API call to configured
+Package replication forwards every mutating purwabaya API call to configured
 "mainwall" peer node(s), so both stay in sync (brief §10). The HTTP layer
 decides *what* to forward (method/path/body/session); this package only decides
 *how*: synchronously (strict) or fire-and-forget with bounded retry (eventual,
@@ -49,7 +49,7 @@ type Operation struct {
 	// AssignedID is set for create operations (assign/whitelist/blacklist):
 	// the ID the primary already generated, sent as a header rather than a
 	// body field so the public request schema never has to mention "id" —
-	// callers never supply one, nftool always generates it (FR-20 only
+	// callers never supply one, purwabaya always generates it (FR-20 only
 	// needs the replica to apply the *same* ID, which is an internal
 	// primary<->replica concern, not a caller-facing one).
 	AssignedID int32 `json:"assigned_id,omitempty"`

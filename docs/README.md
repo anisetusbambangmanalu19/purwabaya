@@ -1,12 +1,12 @@
-# nftool package documentation
+# purwabaya package documentation
 
 Generated from Go doc comments via `go doc -all` (`scripts/gen_docs.sh`).
 For the HTTP API, see [openapi.yaml](../openapi.yaml).
 
-- [equnix.asia/nftool/internal/replication](replication.md)
-- [equnix.asia/nftool/internal/httpapi](httpapi.md)
-- [equnix.asia/nftool/internal/manager](manager.md)
-- [equnix.asia/nftool/internal/auditlog](auditlog.md)
-- [equnix.asia/nftool/cmd/nftool](cmd-nftool.md)
-- [equnix.asia/nftool/internal/nftx](nftx.md)
-- [equnix.asia/nftool/internal/model](model.md)
+- [equnix.asia/purwabaya/internal/replication](replication.md)
+- [equnix.asia/purwabaya/cmd/purwabaya](cmd-purwabaya.md)
+- [equnix.asia/purwabaya/internal/httpapi](httpapi.md)
+- [equnix.asia/purwabaya/internal/manager](manager.md)
+- [equnix.asia/purwabaya/internal/auditlog](auditlog.md)
+- [equnix.asia/purwabaya/internal/nftx](nftx.md)
+- [equnix.asia/purwabaya/internal/model](model.md)

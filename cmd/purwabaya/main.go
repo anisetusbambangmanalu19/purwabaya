@@ -1,4 +1,4 @@
-// Command nftool is the CLI + HTTP gateway entrypoint for nftool: public-IP
+// Command purwabaya is the CLI + HTTP gateway entrypoint for purwabaya: public-IP
 // NAT and per-public-IP firewall policy on top of nftables. Every
 // subcommand maps 1:1 to a Manager function and prints JSON to stdout, so
 // it's directly usable for manual testing even with the HTTP layer
@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"equnix.asia/nftool/internal/auditlog"
-	"equnix.asia/nftool/internal/httpapi"
-	"equnix.asia/nftool/internal/manager"
-	"equnix.asia/nftool/internal/replication"
+	"equnix.asia/purwabaya/internal/auditlog"
+	"equnix.asia/purwabaya/internal/httpapi"
+	"equnix.asia/purwabaya/internal/manager"
+	"equnix.asia/purwabaya/internal/replication"
 )
 
 // extractFlag pulls `--name value` (or `--name=value`) out of args and
@@ -46,8 +46,8 @@ func main() {
 	}
 
 	cmd := os.Args[1]
-	logFile, args := extractFlag(os.Args[2:], "log-file", "NFTOOL_LOG_FILE")
-	backupDir, args := extractFlag(args, "backup-dir", "NFTOOL_BACKUP_DIR")
+	logFile, args := extractFlag(os.Args[2:], "log-file", "PURWABAYA_LOG_FILE")
+	backupDir, args := extractFlag(args, "backup-dir", "PURWABAYA_BACKUP_DIR")
 
 	logger, closer, err := auditlog.Open(logFile)
 	if err != nil {
@@ -105,16 +105,16 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `nftool - public-IP NAT & per-IP firewall gateway on nftables
+	fmt.Fprint(os.Stderr, `purwabaya - public-IP NAT & per-IP firewall gateway on nftables
 
-Usage: nftool <command> [flags]
+Usage: purwabaya <command> [flags]
 
---log-file path (usable with any command, or $NFTOOL_LOG_FILE) sends the
+--log-file path (usable with any command, or $PURWABAYA_LOG_FILE) sends the
 audit log (every command/HTTP call, with session id and outcome — brief
 §9) to a file instead of stderr.
 
---backup-dir path (usable with any command, or $NFTOOL_BACKUP_DIR;
-default /var/backups/nftool) is where every real (non-dry-run) apply
+--backup-dir path (usable with any command, or $PURWABAYA_BACKUP_DIR;
+default /var/backups/purwabaya) is where every real (non-dry-run) apply
 snapshots the current live ruleset to before making any change. If the
 snapshot fails, the apply is refused rather than proceeding unbacked-up.
 
@@ -348,6 +348,6 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	logger.Printf("nftool HTTP API listening on %s (replication mode=%s, peers=%v)", *addr, *mode, peers)
+	logger.Printf("purwabaya HTTP API listening on %s (replication mode=%s, peers=%v)", *addr, *mode, peers)
 	return httpSrv.ListenAndServe()
 }

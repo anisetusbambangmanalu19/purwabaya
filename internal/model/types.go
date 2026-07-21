@@ -1,4 +1,4 @@
-// Package model holds the data types persisted by nftool: NAT assignments,
+// Package model holds the data types persisted by purwabaya: NAT assignments,
 // firewall ACL entries, and per-public-IP settings.
 package model
 
@@ -51,7 +51,7 @@ type IPSettings struct {
 	LoggingOn    bool   `json:"logging_on"`
 }
 
-// AssignedIPSummary is a read-model view of everything nftool knows about
+// AssignedIPSummary is a read-model view of everything purwabaya knows about
 // one managed public IP: which assignment(s) define it, and its settings.
 type AssignedIPSummary struct {
 	PublicIP    string         `json:"public_ip"`

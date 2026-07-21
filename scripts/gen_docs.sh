@@ -10,18 +10,18 @@ OUT_DIR="$ROOT_DIR/docs"
 mkdir -p "$OUT_DIR"
 
 declare -A PACKAGES=(
-  [cmd-nftool]="equnix.asia/nftool/cmd/nftool"
-  [model]="equnix.asia/nftool/internal/model"
-  [nftx]="equnix.asia/nftool/internal/nftx"
-  [manager]="equnix.asia/nftool/internal/manager"
-  [httpapi]="equnix.asia/nftool/internal/httpapi"
-  [replication]="equnix.asia/nftool/internal/replication"
-  [auditlog]="equnix.asia/nftool/internal/auditlog"
+  [cmd-purwabaya]="equnix.asia/purwabaya/cmd/purwabaya"
+  [model]="equnix.asia/purwabaya/internal/model"
+  [nftx]="equnix.asia/purwabaya/internal/nftx"
+  [manager]="equnix.asia/purwabaya/internal/manager"
+  [httpapi]="equnix.asia/purwabaya/internal/httpapi"
+  [replication]="equnix.asia/purwabaya/internal/replication"
+  [auditlog]="equnix.asia/purwabaya/internal/auditlog"
 )
 
 INDEX="$OUT_DIR/README.md"
 {
-  echo "# nftool package documentation"
+  echo "# purwabaya package documentation"
   echo
   echo "Generated from Go doc comments via \`go doc -all\` (\`scripts/gen_docs.sh\`)."
   echo "For the HTTP API, see [openapi.yaml](../openapi.yaml)."

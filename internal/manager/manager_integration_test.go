@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"equnix.asia/nftool/internal/nftx"
+	"equnix.asia/purwabaya/internal/nftx"
 )
 
 // Integration test against the real kernel nf_tables subsystem. Requires
@@ -24,7 +24,7 @@ func newTestManager(t *testing.T) *Manager {
 	})
 	nftx.DeleteTables() // clean slate in case a prior run left tables behind
 	m := New()
-	m.SetBackupDir(t.TempDir()) // don't litter /var/backups/nftool from tests
+	m.SetBackupDir(t.TempDir()) // don't litter /var/backups/purwabaya from tests
 	return m
 }
 
@@ -78,7 +78,7 @@ func TestHostBlockThenWhitelist(t *testing.T) {
 	if _, err := m.EnableLogging("203.0.113.101", true, false); err != nil {
 		t.Fatalf("EnableLogging: %v", err)
 	}
-	if !rulesetContains(t, "log prefix \"nftool:203.0.113.101: \"") {
+	if !rulesetContains(t, "log prefix \"purwabaya:203.0.113.101: \"") {
 		t.Fatal("log prefix missing from kernel ruleset")
 	}
 

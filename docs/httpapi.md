@@ -1,7 +1,7 @@
-# equnix.asia/nftool/internal/httpapi
+# equnix.asia/purwabaya/internal/httpapi
 
 ```text
-package httpapi // import "equnix.asia/nftool/internal/httpapi"
+package httpapi // import "equnix.asia/purwabaya/internal/httpapi"
 
 Package httpapi exposes the Manager's 10 functions as an HTTP JSON API (brief
 §8), guarded by a lightweight session-id-presence check (§9), and forwards every

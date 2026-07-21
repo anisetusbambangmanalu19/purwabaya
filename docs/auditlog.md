@@ -1,13 +1,13 @@
-# equnix.asia/nftool/internal/auditlog
+# equnix.asia/purwabaya/internal/auditlog
 
 ```text
-package auditlog // import "equnix.asia/nftool/internal/auditlog"
+package auditlog // import "equnix.asia/purwabaya/internal/auditlog"
 
-Package auditlog is nftool's operational log: which command or HTTP call
+Package auditlog is purwabaya's operational log: which command or HTTP call
 happened, when, with which session id, and what it did. Brief §9 asks for
 mutations to be recorded "alongside the session id, so you can answer which
 session did X" — this is that record. Destination is a user-chosen file
-(--log-file / NFTOOL_LOG_FILE), or stderr by default.
+(--log-file / PURWABAYA_LOG_FILE), or stderr by default.
 
 FUNCTIONS
 

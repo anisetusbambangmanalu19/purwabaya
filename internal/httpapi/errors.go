@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"equnix.asia/nftool/internal/manager"
+	"equnix.asia/purwabaya/internal/manager"
 )
 
 type errorResponse struct {

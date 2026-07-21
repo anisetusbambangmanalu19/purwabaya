@@ -10,9 +10,9 @@ import (
 
 // DefaultBackupDir is where Backup writes snapshots when the caller
 // hasn't configured a different directory.
-const DefaultBackupDir = "/var/backups/nftool"
+const DefaultBackupDir = "/var/backups/purwabaya"
 
-// Backup snapshots the current live state of both nftool tables — the
+// Backup snapshots the current live state of both purwabaya tables — the
 // verbatim `nft list table` output, not our own re-render — to a
 // timestamped file under dir, and returns its path. This is meant to run
 // immediately before every real Apply, so a bad change can be rolled back
@@ -38,7 +38,7 @@ func Backup(dir string) (path string, err error) {
 		buf.WriteString("\n")
 	}
 
-	name := fmt.Sprintf("nftool-backup-%s.conf", time.Now().UTC().Format("20060102T150405.000000000Z"))
+	name := fmt.Sprintf("purwabaya-backup-%s.conf", time.Now().UTC().Format("20060102T150405.000000000Z"))
 	path = filepath.Join(dir, name)
 	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
 		return "", fmt.Errorf("write backup %s: %w", path, err)

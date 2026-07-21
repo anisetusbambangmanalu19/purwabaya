@@ -2,7 +2,7 @@
 
 # Simulated "real server": sshd + a tiny HTTP responder, so the e2e test
 # can forward two distinct services (ports 22 and 80) through the same
-# nftool gateway. Test-only credentials (see entrypoint.sh) -- this image
+# purwabaya gateway. Test-only credentials (see entrypoint.sh) -- this image
 # is only ever attached to the private_net, which docker-compose.yml
 # marks `internal: true`, so it is never reachable except through the
 # gateway even if someone reused this image elsewhere on the same host.

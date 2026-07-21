@@ -49,14 +49,14 @@ func CheckSyntax(path string) error {
 // diff's exit status 1 just means "differences found" — not an error;
 // only status >1 (bad invocation) is treated as a real error.
 func diffScripts(before, after string) (string, error) {
-	beforeFile, err := os.CreateTemp("", "nftool-diff-before-*.conf")
+	beforeFile, err := os.CreateTemp("", "purwabaya-diff-before-*.conf")
 	if err != nil {
 		return "", fmt.Errorf("create diff temp file: %w", err)
 	}
 	defer os.Remove(beforeFile.Name())
 	defer beforeFile.Close()
 
-	afterFile, err := os.CreateTemp("", "nftool-diff-after-*.conf")
+	afterFile, err := os.CreateTemp("", "purwabaya-diff-after-*.conf")
 	if err != nil {
 		return "", fmt.Errorf("create diff temp file: %w", err)
 	}
@@ -126,7 +126,7 @@ func WriteDryRun(script string) (path string, err error) {
 	// fatal to the dry-run itself — the operator still gets the full
 	// would-be script, just without the comparison header.
 
-	f, err := os.CreateTemp("", "nftool-dryrun-*.conf")
+	f, err := os.CreateTemp("", "purwabaya-dryrun-*.conf")
 	if err != nil {
 		return "", fmt.Errorf("create dry-run file: %w", err)
 	}
@@ -178,7 +178,7 @@ func ListRuleset() (string, error) {
 	return stdout.String(), nil
 }
 
-// DeleteTables removes both nftool tables entirely (used for a clean
+// DeleteTables removes both purwabaya tables entirely (used for a clean
 // teardown / test reset). Ignores "no such file" errors so it's safe to
 // call when the tables don't exist yet.
 func DeleteTables() error {

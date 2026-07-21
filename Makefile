@@ -1,6 +1,6 @@
 GOWORK ?= off
-BIN     := nftool
-PKG     := equnix.asia/nftool/cmd/nftool
+BIN     := purwabaya
+PKG     := equnix.asia/purwabaya/cmd/purwabaya
 
 .PHONY: build test vet smoke clean install docs
 
@@ -29,4 +29,4 @@ docs:
 	bash scripts/gen_docs.sh
 
 clean:
-	rm -f $(BIN) .smoke-nftool
+	rm -f $(BIN) .smoke-purwabaya

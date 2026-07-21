@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# End-to-end test: nftool as a real NAT/firewall gateway between a real
+# End-to-end test: purwabaya as a real NAT/firewall gateway between a real
 # LAN (via ipvlan, so the gateway gets a genuine 192.168.1.x address) and
 # a "private" network that is unreachable from anywhere except through
 # the gateway.
 #
-#   LAN  ---- public_net (ipvlan on wlp1s0) ---- [gateway: nftool]
+#   LAN  ---- public_net (ipvlan on wlp1s0) ---- [gateway: purwabaya]
 #                                                    |
 #                                           private_net (10.10.10.0/28, internal)
 #                                                    |
@@ -19,7 +19,7 @@
 # its own ipvlan children without a "shim" slave interface on the host
 # (a real separate LAN machine has no such problem -- it just talks to
 # 192.168.1.240 directly). This script sets up that shim purely so it can
-# self-test from the docker host; it is not part of nftool or a real
+# self-test from the docker host; it is not part of purwabaya or a real
 # deployment.
 #
 # Requires: docker + docker compose v2, ssh + sshpass on the host (for the
@@ -43,7 +43,7 @@ cd "$ROOT_DIR"
 DC="docker compose"
 PARENT_IF="wlp1s0"
 PUBLIC_IP="192.168.1.240"    # gateway, see docker-compose.yml
-SHIM_IF="nftool-e2e-shim"
+SHIM_IF="purwabaya-e2e-shim"
 SHIM_IP="192.168.1.241"      # host-side-only, see header comment
 B_IP="10.10.10.11"
 C_IP="10.10.10.12"
@@ -62,7 +62,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-exec_nftool() { $DC exec -T gateway nftool "$@"; }
+exec_purwabaya() { $DC exec -T gateway purwabaya "$@"; }
 json_field() { python3 -c "import json,sys;print(json.load(sys.stdin)$1)"; }
 ssh_check() { sshpass -p "$SSH_PASS" ssh "${SSH_OPTS[@]}" -p "$1" "$SSH_USER@$2" hostname 2>/dev/null; }
 lan_curl() { curl --interface "$SHIM_IF" "$@"; }
@@ -72,7 +72,7 @@ lan_curl() { curl --interface "$SHIM_IF" "$@"; }
 # the honest stand-in for "some caller out there", and is what requirement
 # #3 is actually about.
 public_client_curl() {
-  docker run --rm --network nftool-e2e_public_net curlimages/curl:latest "$@"
+  docker run --rm --network purwabaya-e2e_public_net curlimages/curl:latest "$@"
 }
 
 if [[ $EUID -ne 0 ]]; then
@@ -102,13 +102,13 @@ lan_curl -s -o /dev/null --max-time 3 "http://$PUBLIC_IP:8081/" && fail "8081 sh
 pass "no mapping yet -> 8081 unreachable, as expected"
 
 echo "=== 2/6: forward gateway public IP:port -> backend-b/backend-c private IP:port (HTTP + SSH each) ==="
-ID_B_HTTP=$(exec_nftool assign-port --public-ip "$PUBLIC_IP" --public-port 8081 --local-ip "$B_IP" --local-port 80 --proto tcp | json_field "['id']")
+ID_B_HTTP=$(exec_purwabaya assign-port --public-ip "$PUBLIC_IP" --public-port 8081 --local-ip "$B_IP" --local-port 80 --proto tcp | json_field "['id']")
 pass "assigned $PUBLIC_IP:8081 -> $B_IP:80 (id=$ID_B_HTTP)"
-ID_C_HTTP=$(exec_nftool assign-port --public-ip "$PUBLIC_IP" --public-port 8082 --local-ip "$C_IP" --local-port 80 --proto tcp | json_field "['id']")
+ID_C_HTTP=$(exec_purwabaya assign-port --public-ip "$PUBLIC_IP" --public-port 8082 --local-ip "$C_IP" --local-port 80 --proto tcp | json_field "['id']")
 pass "assigned $PUBLIC_IP:8082 -> $C_IP:80 (id=$ID_C_HTTP)"
-ID_B_SSH=$(exec_nftool assign-port --public-ip "$PUBLIC_IP" --public-port 2201 --local-ip "$B_IP" --local-port 22 --proto tcp | json_field "['id']")
+ID_B_SSH=$(exec_purwabaya assign-port --public-ip "$PUBLIC_IP" --public-port 2201 --local-ip "$B_IP" --local-port 22 --proto tcp | json_field "['id']")
 pass "assigned $PUBLIC_IP:2201 -> $B_IP:22 (id=$ID_B_SSH)"
-ID_C_SSH=$(exec_nftool assign-port --public-ip "$PUBLIC_IP" --public-port 2202 --local-ip "$C_IP" --local-port 22 --proto tcp | json_field "['id']")
+ID_C_SSH=$(exec_purwabaya assign-port --public-ip "$PUBLIC_IP" --public-port 2202 --local-ip "$C_IP" --local-port 22 --proto tcp | json_field "['id']")
 pass "assigned $PUBLIC_IP:2202 -> $C_IP:22 (id=$ID_C_SSH)"
 
 echo "=== 3/6: gateway's public IP answers HTTP, from the LAN (real IP, no port-publishing) ==="
@@ -136,14 +136,14 @@ public_client_curl -s -o /dev/null --max-time 3 "http://$C_IP/" 2>/dev/null \
 pass "backend-c private IP unreachable from a public_net client"
 
 echo "=== 6/6: this is a firewall, not just a port-forwarder -- blacklist blocks, deassign tears down one mapping at a time ==="
-exec_nftool blacklist --public-ip "$PUBLIC_IP" --source-ip "$SHIM_IP" --port 8081 >/dev/null
+exec_purwabaya blacklist --public-ip "$PUBLIC_IP" --source-ip "$SHIM_IP" --port 8081 >/dev/null
 lan_curl -s -o /dev/null --max-time 3 "http://$PUBLIC_IP:8081/" && fail "expected 8081 to be blocked for $SHIM_IP after blacklist" || true
 pass "blacklisting the caller's source IP blocks it on port 8081 (curl now fails)"
 
 # All four assignments share the same public IP, so cascade only fires on
 # the last one standing -- the first three just remove their own mapping.
 for id in "$ID_B_HTTP" "$ID_C_SSH" "$ID_B_SSH"; do
-  CASCADED=$(exec_nftool deassign --id "$id" | json_field "['cascaded']")
+  CASCADED=$(exec_purwabaya deassign --id "$id" | json_field "['cascaded']")
   [[ "$CASCADED" == "False" ]] || fail "deassigning id=$id should not cascade while other mappings on $PUBLIC_IP remain"
 done
 pass "deassigned 3 of 4 mappings, no cascade while siblings remain (public IP still managed)"
@@ -152,11 +152,11 @@ lan_curl -s --max-time 5 "http://$PUBLIC_IP:8082/" | grep -q "Hostname: backend-
   || fail "backend-c HTTP mapping should be untouched by the other three deassigns"
 pass "backend-c HTTP mapping still works, untouched by the other teardowns"
 
-CASCADED_LAST=$(exec_nftool deassign --id "$ID_C_HTTP" | json_field "['cascaded']")
+CASCADED_LAST=$(exec_purwabaya deassign --id "$ID_C_HTTP" | json_field "['cascaded']")
 [[ "$CASCADED_LAST" == "True" ]] || fail "deassigning the last mapping on $PUBLIC_IP should cascade"
 pass "deassigning the last mapping cascades (full cleanup, including the blacklist entry)"
 
-REMAINING=$(exec_nftool assigned | python3 -c "import json,sys;print(len(json.load(sys.stdin)))")
+REMAINING=$(exec_purwabaya assigned | python3 -c "import json,sys;print(len(json.load(sys.stdin)))")
 [[ "$REMAINING" == "0" ]] || fail "expected 0 assigned IPs after full teardown, got $REMAINING"
 pass "assigned IPs list is empty -- full teardown confirmed"
 

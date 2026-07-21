@@ -1,6 +1,6 @@
 openapi: 3.0.3
 info:
-  title: nftool API
+  title: purwabaya API
   description: >
     Public-IP NAT & per-public-IP firewall gateway service on nftables.
     Internal HTTP JSON API for use by a trusted orchestrator only (e.g.

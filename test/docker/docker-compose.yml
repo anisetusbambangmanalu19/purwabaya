@@ -1,4 +1,4 @@
-name: nftool-e2e
+name: purwabaya-e2e
 
 networks:
   # Real LAN side: ipvlan (not the default bridge driver) gives the
@@ -30,7 +30,7 @@ networks:
   # only works between containers attached to it (gateway, backend-b,
   # backend-c), never out to the host's other networks or the internet.
   # This is what enforces requirement #3 (B/C reachable only through A),
-  # independent of anything nftool itself does.
+  # independent of anything purwabaya itself does.
   private_net:
     internal: true
     ipam:
@@ -42,14 +42,14 @@ services:
     build:
       context: ../..
       dockerfile: test/docker/gateway/Dockerfile
-    container_name: nftool-e2e-gateway
+    container_name: purwabaya-e2e-gateway
     cap_add:
       - NET_ADMIN
     sysctls:
       net.ipv4.ip_forward: 1
     # No `ports:` -- with ipvlan the gateway already has a real, directly
     # reachable LAN address (no docker bridge/proxy in the way to publish
-    # through). SSH (22) and the nftool HTTP API (8080) are reachable
+    # through). SSH (22) and the purwabaya HTTP API (8080) are reachable
     # straight at that address:
     #   ssh equnix@192.168.1.240                          (or user 'demo')
     #   curl http://192.168.1.240:8080/api/v1/assigned -H "X-Session-Id: x"
@@ -67,7 +67,7 @@ services:
   # e2e test can forward two distinct services through the gateway.
   backend-b:
     build: ./backend
-    container_name: nftool-e2e-backend-b
+    container_name: purwabaya-e2e-backend-b
     hostname: backend-b
     cap_add:
       - NET_ADMIN # to point its default route at the gateway, see entrypoint.sh
@@ -79,7 +79,7 @@ services:
 
   backend-c:
     build: ./backend
-    container_name: nftool-e2e-backend-c
+    container_name: purwabaya-e2e-backend-c
     hostname: backend-c
     cap_add:
       - NET_ADMIN

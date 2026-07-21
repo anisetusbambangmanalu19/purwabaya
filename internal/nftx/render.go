@@ -1,4 +1,4 @@
-// Package nftx renders nftool's desired state (assignments, ACL entries,
+// Package nftx renders purwabaya's desired state (assignments, ACL entries,
 // per-IP settings) into an nft(8) script, and applies it to the live
 // ruleset via `nft -f -`. There is no separate database: the live kernel
 // ruleset itself is the only source of truth. App-level metadata that
@@ -6,7 +6,7 @@
 // created_at, assignment type/proto, ACL action/auto-created) is packed
 // into that rule's nft `comment` field (capped at 128 bytes by the
 // kernel), and read back by LoadState via `nft -j list table`. Every
-// mutation re-renders the *entire* nftool_nat/nftool_filter tables from
+// mutation re-renders the *entire* purwabaya_nat/purwabaya_filter tables from
 // scratch and reloads them atomically, so there is never partial or
 // inconsistent state to reason about.
 package nftx
@@ -17,12 +17,12 @@ import (
 	"sort"
 	"strings"
 
-	"equnix.asia/nftool/internal/model"
+	"equnix.asia/purwabaya/internal/model"
 )
 
 const (
-	NatTable    = "nftool_nat"
-	FilterTable = "nftool_filter"
+	NatTable    = "purwabaya_nat"
+	FilterTable = "purwabaya_filter"
 	ManagedSet  = "managed_ips"
 )
 
@@ -141,7 +141,7 @@ func Render(st State) (string, error) {
 			line := fmt.Sprintf("ip daddr %s limit rate over %d/second burst %d packets",
 				ip, settings.RateLimitPPS, settings.RateBurst)
 			if settings.LoggingOn {
-				line += fmt.Sprintf(" log prefix \"nftool:%s: \"", ip)
+				line += fmt.Sprintf(" log prefix \"purwabaya:%s: \"", ip)
 			}
 			line += " drop"
 			b.WriteString("\t\t" + line + "\n")
@@ -156,7 +156,7 @@ func Render(st State) (string, error) {
 			for _, portMatch := range portMatches(e.Port) {
 				line := "ip daddr " + ip + matchSource(e.SourceIP) + portMatch
 				if settings.LoggingOn {
-					line += fmt.Sprintf(" log prefix \"nftool:%s: \"", ip)
+					line += fmt.Sprintf(" log prefix \"purwabaya:%s: \"", ip)
 				}
 				line += fmt.Sprintf(" drop comment %q", comment)
 				b.WriteString("\t\t" + line + "\n")

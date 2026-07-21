@@ -1,9 +1,9 @@
-# equnix.asia/nftool/internal/model
+# equnix.asia/purwabaya/internal/model
 
 ```text
-package model // import "equnix.asia/nftool/internal/model"
+package model // import "equnix.asia/purwabaya/internal/model"
 
-Package model holds the data types persisted by nftool: NAT assignments,
+Package model holds the data types persisted by purwabaya: NAT assignments,
 firewall ACL entries, and per-public-IP settings.
 
 TYPES
@@ -31,8 +31,8 @@ type AssignedIPSummary struct {
 	Assignments []Assignment   `json:"assignments"`
 	Settings    IPSettings     `json:"settings"`
 }
-    AssignedIPSummary is a read-model view of everything nftool knows about one
-    managed public IP: which assignment(s) define it, and its settings.
+    AssignedIPSummary is a read-model view of everything purwabaya knows about
+    one managed public IP: which assignment(s) define it, and its settings.
 
 type Assignment struct {
 	ID         int32          `json:"id"`

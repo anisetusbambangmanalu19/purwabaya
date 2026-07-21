@@ -1,10 +1,10 @@
-# equnix.asia/nftool/internal/manager
+# equnix.asia/purwabaya/internal/manager
 
 ```text
-package manager // import "equnix.asia/nftool/internal/manager"
+package manager // import "equnix.asia/purwabaya/internal/manager"
 
-Package manager implements nftool's business logic: the 10 functions from the
-brief (assign/deassign, firewall exceptions, rate-limit, logging, listing).
+Package manager implements purwabaya's business logic: the 10 functions from
+the brief (assign/deassign, firewall exceptions, rate-limit, logging, listing).
 It owns validation, cascade/redundancy rules, and drives nftx: load the current
 desired-state from the live kernel ruleset (nftx.LoadState), mutate it in
 memory, then render+reload (nftx.Render/Apply). There is no separate database —
