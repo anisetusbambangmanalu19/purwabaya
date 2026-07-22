@@ -5,7 +5,7 @@ PKG     := equnix.asia/purwabaya/cmd/purwabaya
 .PHONY: build test vet smoke clean install install-service docs
 
 build:
-	GOWORK=$(GOWORK) go build -o $(BIN) $(PKG)
+	CGO_ENABLED=0 GOWORK=$(GOWORK) go build -o $(BIN) $(PKG)
 
 test:
 	GOWORK=$(GOWORK) go test ./...

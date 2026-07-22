@@ -136,6 +136,9 @@ func Render(st State) (string, error) {
 
 		b.WriteString(fmt.Sprintf("\t\t# --- %s ---\n", ip))
 
+		// 0. per-IP counter (non-terminating: counts all traffic, continues to next rule)
+		b.WriteString(fmt.Sprintf("\t\tip daddr %s counter comment \"cnt;ip=%s\"\n", ip, ip))
+
 		// 1. rate-limit drop
 		if settings.RateLimitPPS > 0 {
 			line := fmt.Sprintf("ip daddr %s limit rate over %d/second burst %d packets",

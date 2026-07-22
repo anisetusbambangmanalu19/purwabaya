@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -13,10 +14,13 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"equnix.asia/purwabaya/internal/auditlog"
+	"equnix.asia/purwabaya/internal/counter"
 	"equnix.asia/purwabaya/internal/httpapi"
 	"equnix.asia/purwabaya/internal/manager"
 	"equnix.asia/purwabaya/internal/replication"
@@ -131,6 +135,7 @@ nft(8) script to a temp .conf for review, without touching the live ruleset):
   rate-limit             --public-ip IP --rate N --burst N [--dry-run]
   logging                --public-ip IP --enabled true|false [--dry-run]
   serve                  [--addr :8080] [--replicas host1,host2] [--mode eventual|strict] [--node-id name]
+                         [--counter-interval 60s] [--no-counters]
 `)
 }
 
@@ -328,6 +333,8 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	replicas := fs.String("replicas", "", "comma-separated replica base URLs")
 	mode := fs.String("mode", "eventual", "replication mode: eventual|strict")
 	nodeID := fs.String("node-id", "primary", "this node's identifier (X-Replicated-From)")
+	counterInterval := fs.Duration("counter-interval", counter.DefaultInterval, "counter polling interval")
+	noCounters := fs.Bool("no-counters", false, "disable counter collection")
 	fs.Parse(args)
 
 	var peers []string
@@ -341,6 +348,16 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 		NodeID: *nodeID,
 	})
 
+	// Start counter collector unless disabled
+	var coll *counter.Collector
+	if !*noCounters {
+		coll = counter.New(counter.Config{
+			Interval:   *counterInterval,
+			OutputPath: counter.DefaultOutputPath,
+		}, logger)
+		coll.Start()
+	}
+
 	srv := httpapi.New(m, repl, logger)
 	httpSrv := &http.Server{
 		Addr:              *addr,
@@ -348,6 +365,41 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	// Signal handling for graceful shutdown
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+
+	// Start server in goroutine
+	errChan := make(chan error, 1)
+	go func() {
+		errChan <- httpSrv.ListenAndServe()
+	}()
+
 	logger.Printf("purwabaya HTTP API listening on %s (replication mode=%s, peers=%v)", *addr, *mode, peers)
-	return httpSrv.ListenAndServe()
+
+	// Wait for signal or server error
+	select {
+	case sig := <-sigChan:
+		logger.Printf("received signal %v, shutting down...", sig)
+	case err := <-errChan:
+		if err != http.ErrServerClosed {
+			return err
+		}
+	}
+
+	// Graceful shutdown with timeout
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := httpSrv.Shutdown(ctx); err != nil {
+		logger.Printf("HTTP server shutdown error: %v", err)
+	}
+
+	// Stop counter collector (if running)
+	if coll != nil {
+		coll.Stop()
+	}
+
+	logger.Printf("shutdown complete")
+	return nil
 }
