@@ -135,7 +135,7 @@ nft(8) script to a temp .conf for review, without touching the live ruleset):
   rate-limit             --public-ip IP --rate N --burst N [--dry-run]
   logging                --public-ip IP --enabled true|false [--dry-run]
   serve                  [--addr :8080] [--replicas host1,host2] [--mode eventual|strict] [--node-id name]
-                         [--counter-interval 60s] [--no-counters]
+                         [--counter-interval 60s] [--no-counters] [--influxdb URL]
 `)
 }
 
@@ -335,6 +335,7 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	nodeID := fs.String("node-id", "primary", "this node's identifier (X-Replicated-From)")
 	counterInterval := fs.Duration("counter-interval", counter.DefaultInterval, "counter polling interval")
 	noCounters := fs.Bool("no-counters", false, "disable counter collection")
+	influxURL := fs.String("influxdb", "", "InfluxDB write URL (e.g., http://localhost:8086/write?db=purwabaya)")
 	fs.Parse(args)
 
 	var peers []string
@@ -354,6 +355,7 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 		coll = counter.New(counter.Config{
 			Interval:   *counterInterval,
 			OutputPath: counter.DefaultOutputPath,
+			InfluxURL:  *influxURL,
 		}, logger)
 		coll.Start()
 	}

@@ -1,11 +1,15 @@
 // Package counter implements a background daemon that periodically
-// reads nftables per-IP counters and appends them to a JSON Lines file.
+// reads nftables per-IP counters and appends them to a JSON Lines file
+// and/or pushes them to InfluxDB.
 package counter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -36,12 +40,14 @@ type IPSnapshot struct {
 type Config struct {
 	Interval   time.Duration // polling interval (default 60s)
 	OutputPath string        // output file path (default /var/log/purwabaya/counters.json)
+	InfluxURL  string        // InfluxDB write URL (e.g., http://localhost:8086/write?db=purwabaya)
 }
 
 // Collector is the background counter collection daemon.
 type Collector struct {
-	cfg    Config
-	logger *log.Logger
+	cfg        Config
+	logger     *log.Logger
+	httpClient *http.Client
 
 	mu      sync.Mutex
 	running bool
@@ -60,7 +66,13 @@ func New(cfg Config, logger *log.Logger) *Collector {
 	if logger == nil {
 		logger = log.New(os.Stderr, "[counter] ", log.LstdFlags)
 	}
-	return &Collector{cfg: cfg, logger: logger}
+	return &Collector{
+		cfg:    cfg,
+		logger: logger,
+		httpClient: &http.Client{
+			Timeout: 5 * time.Second,
+		},
+	}
 }
 
 // Start begins the background collection loop. Safe to call multiple times.
@@ -131,8 +143,9 @@ func (c *Collector) collect() {
 		return // no managed IPs, skip writing empty record
 	}
 
+	now := time.Now().UTC()
 	record := Record{
-		Timestamp: time.Now().UTC(),
+		Timestamp: now,
 		Counters:  make(map[string]IPSnapshot, len(counters)),
 	}
 	for ip, cnt := range counters {
@@ -142,8 +155,18 @@ func (c *Collector) collect() {
 		}
 	}
 
-	if err := c.appendRecord(record); err != nil {
-		c.logger.Printf("error writing record: %v", err)
+	// Write to JSONL file
+	if c.cfg.OutputPath != "" {
+		if err := c.appendRecord(record); err != nil {
+			c.logger.Printf("error writing record: %v", err)
+		}
+	}
+
+	// Push to InfluxDB
+	if c.cfg.InfluxURL != "" {
+		if err := c.pushToInflux(counters, now); err != nil {
+			c.logger.Printf("error pushing to influxdb: %v", err)
+		}
 	}
 }
 
@@ -168,4 +191,36 @@ func (c *Collector) appendRecord(r Record) error {
 
 	_, err = f.Write(line)
 	return err
+}
+
+// pushToInflux sends counter data to InfluxDB using the line protocol.
+// Format: ip_counters,public_ip=<ip> packets=<n>i,bytes=<n>i <timestamp_ns>
+func (c *Collector) pushToInflux(counters map[string]nftx.IPCounter, ts time.Time) error {
+	var buf bytes.Buffer
+	tsNano := ts.UnixNano()
+
+	for ip, cnt := range counters {
+		// InfluxDB line protocol: measurement,tag=value field=value timestamp
+		line := fmt.Sprintf("ip_counters,public_ip=%s packets=%di,bytes=%di %d\n",
+			ip, cnt.Packets, cnt.Bytes, tsNano)
+		buf.WriteString(line)
+	}
+
+	req, err := http.NewRequest("POST", c.cfg.InfluxURL, &buf)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "text/plain")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("influxdb returned status %d", resp.StatusCode)
+	}
+
+	return nil
 }
