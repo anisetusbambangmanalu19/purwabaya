@@ -14,6 +14,7 @@ declare -A PACKAGES=(
   [model]="equnix.asia/purwabaya/internal/model"
   [nftx]="equnix.asia/purwabaya/internal/nftx"
   [manager]="equnix.asia/purwabaya/internal/manager"
+  [counter]="equnix.asia/purwabaya/internal/counter"
   [httpapi]="equnix.asia/purwabaya/internal/httpapi"
   [replication]="equnix.asia/purwabaya/internal/replication"
   [auditlog]="equnix.asia/purwabaya/internal/auditlog"

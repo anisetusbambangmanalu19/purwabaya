@@ -73,7 +73,7 @@ instead of applying anything —
 ```sh
 sudo ./purwabaya assign-port --public-ip 203.0.113.30 --public-port 8080 \
     --local-ip 10.0.0.30 --local-port 80 --proto tcp --dry-run
-# {"id": 5, "dry_run": true, "dry_run_path": "/tmp/purwabaya-dryrun-....conf"}
+# {"id": ddmmyy005, "dry_run": true, "dry_run_path": "/tmp/purwabaya-dryrun-....conf"}
 cat /tmp/purwabaya-dryrun-....conf   # review, then re-run the same command without --dry-run
 ```
 
@@ -89,7 +89,7 @@ change before applying anything:
 #  	chain inbound {
 #  		type filter hook prerouting priority -110;
 #  		# --- 203.0.113.240 ---
-# +		ip daddr 203.0.113.240 ip saddr 198.51.100.1 accept comment "id=2;..."
+# +		ip daddr 203.0.113.240 ip saddr 198.51.100.1 accept comment "id=ddmmyy002;..."
 #  
 #  		ip daddr @managed_ips drop
 #  	}
@@ -194,6 +194,24 @@ diff/reconciliation — the assign/whitelist/etc. endpoints reject
 re-creating something that already exists, so a replica that's been down
 long enough to fully diverge should be rebuilt from scratch rather than
 resynced.
+
+### Counters
+
+`serve` runs a background collector (`internal/counter`) that polls every
+managed IP's nftables packet/byte counters on an interval and writes each
+poll as one JSON line to `/var/log/purwabaya/counters.json`:
+
+```sh
+sudo ./purwabaya serve --counter-interval 5s
+# {"timestamp":"2026-07-23T04:00:00Z","counters":{"203.0.113.10":{"packets":42,"bytes":3600}}}
+```
+
+- `--counter-interval` (default `60s`) — polling interval.
+- `--no-counters` — disable collection entirely (no file is created).
+- `--influxdb URL` — also push each poll to InfluxDB via line protocol
+  (`ip_counters,public_ip=<ip> packets=<n>i,bytes=<n>i <timestamp_ns>`), e.g.
+  `--influxdb "http://localhost:8086/write?db=purwabaya"`. The JSONL file is
+  still written when this is set — the two outputs aren't mutually exclusive.
 
 ## Running as a systemd service
 

@@ -10,3 +10,4 @@ For the HTTP API, see [openapi.yaml](../openapi.yaml).
 - [equnix.asia/purwabaya/internal/auditlog](auditlog.md)
 - [equnix.asia/purwabaya/internal/nftx](nftx.md)
 - [equnix.asia/purwabaya/internal/model](model.md)
+- [equnix.asia/purwabaya/internal/counter](counter.md)

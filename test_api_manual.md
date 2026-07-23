@@ -49,7 +49,7 @@ curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
 **Expected result:**
 ```json
 {
-  "id": 1
+  "id": ddmmyy001
 }
 ```
 
@@ -67,7 +67,7 @@ curl -X POST http://localhost:8080/api/v1/assign/host-block \
 **Expected result:**
 ```json
 {
-  "id": 2
+  "id": ddmmyy002
 }
 ```
 
@@ -85,7 +85,7 @@ curl -X POST http://localhost:8080/api/v1/assign/port \
 **Expected result:**
 ```json
 {
-  "id": 3
+  "id": ddmmyy003
 }
 ```
 
@@ -135,7 +135,7 @@ curl -X POST http://localhost:8080/api/v1/firewall/whitelist \
 **Expected result:**
 ```json
 {
-  "id": 4
+  "id": ddmmyy004
 }
 ```
 
@@ -153,7 +153,7 @@ curl -X POST http://localhost:8080/api/v1/firewall/blacklist \
 **Expected result:**
 ```json
 {
-  "id": 5
+  "id": ddmmyy005
 }
 ```
 
@@ -169,7 +169,7 @@ curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/firewall?public_ip=19
 ```json
 [
   {
-    "id": 4,
+    "id": ddmmyy004,
     "public_ip": "192.168.8.94",
     "source_ip": "192.168.8.1",
     "port": 22,
@@ -242,11 +242,11 @@ curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned | python3 -m 
 ## Test 11: Deassign
 
 ```bash
-# Deassign port assignment (ID 3)
+# Deassign port assignment (ID ddmmyy003)
 curl -X POST http://localhost:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
-  -d '{"id":3}'
+  -d '{"id":ddmmyy003}'
 ```
 
 **Expected result:**

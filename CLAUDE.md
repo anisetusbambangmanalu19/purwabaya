@@ -52,9 +52,12 @@ dependency.
 Per-rule metadata (ID, type, proto, created-at) that can't be recovered from
 the rule's own match/verdict expressions is packed into the rule's `comment`
 field as `key=value;...` (not JSON — the kernel caps comments at 128 bytes).
-Encode/decode lives in `internal/nftx/comment.go`. IDs are `int32`,
-auto-increment with no clock/DB involved: `nftx.NextID` scans the current max
-ID across loaded Assignments+ACL and returns one past it.
+Encode/decode lives in `internal/nftx/comment.go`. IDs are `int32`, formatted
+as `ddmmyy` + a 3-digit zero-padded per-day sequence (e.g. `230726001` for
+the first entry created on 23 Jul 2026), with no clock/DB involved:
+`nftx.NextID` scans the current max same-day ID across loaded
+Assignments+ACL and returns one past it, restarting the sequence at `001`
+each new day.
 
 Package responsibilities:
 - `internal/model` — `Assignment`/`ACLEntry`/enum types shared everywhere.
@@ -71,6 +74,11 @@ Package responsibilities:
   `X-Assigned-Id`/`X-Replicated-From` headers keep IDs in sync and prevent
   replica double-forwarding.
 - `internal/auditlog` — `--log-file`/`$PURWABAYA_LOG_FILE` sink.
+- `internal/counter` — background daemon (`serve` only, opt out with
+  `--no-counters`) that polls per-IP nftables counters on `--counter-interval`
+  (default 60s) and writes them as JSONL to the fixed
+  `counter.DefaultOutputPath` (`/var/log/purwabaya/counters.json`), and/or
+  pushes them to InfluxDB line protocol via `--influxdb URL`.
 - `cmd/purwabaya` — CLI entrypoint, one subcommand per HTTP endpoint.
 
 ### nftables layout (see internal/nftx/render.go for exact rule text)

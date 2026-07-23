@@ -56,14 +56,22 @@ func DeleteTables() error
 func ListRuleset() (string, error)
     ListRuleset returns `nft list ruleset` output, for debugging/verification.
 
+func LoadCounters() (map[string]IPCounter, error)
+    LoadCounters reads per-IP counter values from the live filter table. It
+    looks for rules with comments in the format "cnt;ip=<publicIP>" and extracts
+    the counter expression values. Returns a map keyed by public IP.
+
 func NextID(st State) int32
-    NextID returns the next auto-increment ID for a State: one past the highest
-    ID currently present across Assignments and ACL entries (shared sequence,
-    per brief BR-01 — "uniform for all kinds of entry"). Since there's no
-    database, the current ruleset itself is the only place an ID sequence can
-    live, so a fresh ID is always derived by scanning it rather than from a
-    clock or in-process counter (which can't survive/coordinate across the
-    separate processes a CLI invocation spawns).
+    NextID returns the next ID for a State: today's date as ddmmyy followed by
+    a 3-digit zero-padded per-day sequence number, e.g. 230726001 for the first
+    entry created on 23 Jul 2026, 230726002 for the second, and so on (shared
+    sequence across Assignments and ACL entries, per brief BR-01 — "uniform
+    for all kinds of entry"). Since there's no database, the current ruleset
+    itself is the only place an ID sequence can live, so a fresh ID is always
+    derived by scanning it rather than from an in-process counter (which can't
+    survive/coordinate across the separate processes a CLI invocation spawns).
+    The 3-digit sequence caps at 999 entries/day; ddmmyy keeps the whole value
+    well inside int32 range (max ~311299999).
 
 func Render(st State) (string, error)
     Render builds the full nft(8) script for both tables. It re-validates every
@@ -84,6 +92,12 @@ func WriteDryRun(script string) (path string, err error)
 
 
 TYPES
+
+type IPCounter struct {
+	Packets uint64
+	Bytes   uint64
+}
+    IPCounter holds packet/byte counts for one public IP.
 
 type State struct {
 	Assignments []model.Assignment

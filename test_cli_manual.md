@@ -36,7 +36,7 @@ sudo ./purwabaya assign-host-block --public-ip 203.0.113.50 --local-ip 10.0.0.50
 **Expected result:**
 ```json
 {
-  "id": 1
+  "id": ddmmyy001
 }
 ```
 
@@ -62,7 +62,7 @@ sudo ./purwabaya assign-host-block --public-ip 203.0.113.51 --local-ip 10.0.0.51
 **Expected result:**
 ```json
 {
-  "id": 2
+  "id": ddmmyy002
 }
 ```
 
@@ -172,9 +172,9 @@ sudo ./purwabaya assigned
 ]
 ```
 
-### Deassign one IP (use ID 2 for 203.0.113.51)
+### Deassign one IP (use ID ddmmyy002 for 203.0.113.51)
 ```bash
-sudo ./purwabaya deassign --id 2
+sudo ./purwabaya deassign --id ddmmyy002
 ```
 
 **Expected result:**
@@ -201,7 +201,7 @@ ip daddr 203.0.113.50 counter packets 0 bytes 0 comment "cnt;ip=203.0.113.50"
 
 ### Deassign the last IP
 ```bash
-sudo ./purwabaya deassign --id 1
+sudo ./purwabaya deassign --id ddmmyy001
 ```
 
 **Expected result:**
