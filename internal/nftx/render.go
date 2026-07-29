@@ -24,6 +24,14 @@ const (
 	NatTable    = "purwabaya_nat"
 	FilterTable = "purwabaya_filter"
 	ManagedSet  = "managed_ips"
+
+	// EgressCounterPrefix names the per-assignment named counter object
+	// used for egress billing (dev plan Fase 1's "logic capture packet").
+	// Named counter objects survive Render's flush/rebuild of the table
+	// (verified empirically — flush table clears chain rules, not
+	// standalone objects like counters/sets), unlike an anonymous counter
+	// embedded directly in a rule.
+	EgressCounterPrefix = "egress_"
 )
 
 // State is everything the renderer needs to produce the full desired
@@ -46,6 +54,12 @@ func Render(st State) (string, error) {
 			return "", err
 		}
 		byIP[a.PublicIP] = append(byIP[a.PublicIP], a)
+	}
+	// Sort each IP's assignments once here rather than re-copying+sorting
+	// in every chain loop below (prerouting/postrouting/inbound/outbound
+	// all need the same by-ID order).
+	for ip := range byIP {
+		sort.Slice(byIP[ip], func(i, j int) bool { return byIP[ip][i].ID < byIP[ip][j].ID })
 	}
 
 	aclByIP := map[string][]model.ACLEntry{}
@@ -75,21 +89,55 @@ func Render(st State) (string, error) {
 	b.WriteString("add table ip " + NatTable + "\n")
 	b.WriteString("add table ip " + FilterTable + "\n")
 	b.WriteString("add set ip " + FilterTable + " " + ManagedSet + " { type ipv4_addr ; }\n")
+	// Idempotent creation, one named counter per assignment — never
+	// flushed/deleted here, so accumulated egress bytes survive every
+	// re-render below (see EgressCounterPrefix).
+	for _, ip := range ips {
+		for _, a := range byIP[ip] {
+			b.WriteString(fmt.Sprintf("add counter ip %s %s%d\n", FilterTable, EgressCounterPrefix, a.ID))
+		}
+	}
 	b.WriteString("flush table ip " + NatTable + "\n")
 	b.WriteString("flush table ip " + FilterTable + "\n")
 	// `flush table` clears rules/chains but NOT set element contents, so
 	// the managed_ips set needs an explicit flush or stale IPs survive a
 	// full cascade deassign.
-	b.WriteString("flush set ip " + FilterTable + " " + ManagedSet + "\n\n")
+	b.WriteString("flush set ip " + FilterTable + " " + ManagedSet + "\n")
+
+	// Delete orphaned egress counters — assignments that existed at some
+	// point (so their named counter got created above) but aren't in this
+	// desired state anymore (deassigned). Must run after the flushes
+	// above: the counter is still referenced by a rule in the live
+	// `outbound` chain until flush table clears it, and nft refuses to
+	// delete a counter that's still in use.
+	existingCounters, err := LoadEgressCounters()
+	if err != nil {
+		return "", fmt.Errorf("nftx: load existing egress counters: %w", err)
+	}
+	desiredIDs := map[int32]bool{}
+	for _, ip := range ips {
+		for _, a := range byIP[ip] {
+			desiredIDs[a.ID] = true
+		}
+	}
+	var staleIDs []int32
+	for id := range existingCounters {
+		if !desiredIDs[id] {
+			staleIDs = append(staleIDs, id)
+		}
+	}
+	sort.Slice(staleIDs, func(i, j int) bool { return staleIDs[i] < staleIDs[j] })
+	for _, id := range staleIDs {
+		b.WriteString(fmt.Sprintf("delete counter ip %s %s%d\n", FilterTable, EgressCounterPrefix, id))
+	}
+	b.WriteString("\n")
 
 	// --- NAT table: DNAT (prerouting) + SNAT (postrouting) ---
 	b.WriteString("table ip " + NatTable + " {\n")
 	b.WriteString("\tchain prerouting {\n")
 	b.WriteString("\t\ttype nat hook prerouting priority -100;\n")
 	for _, ip := range ips {
-		assignments := append([]model.Assignment(nil), byIP[ip]...)
-		sort.Slice(assignments, func(i, j int) bool { return assignments[i].ID < assignments[j].ID })
-		for _, a := range assignments {
+		for _, a := range byIP[ip] {
 			line, err := dnatRule(a)
 			if err != nil {
 				return "", err
@@ -102,9 +150,7 @@ func Render(st State) (string, error) {
 	b.WriteString("\tchain postrouting {\n")
 	b.WriteString("\t\ttype nat hook postrouting priority 100;\n")
 	for _, ip := range ips {
-		assignments := append([]model.Assignment(nil), byIP[ip]...)
-		sort.Slice(assignments, func(i, j int) bool { return assignments[i].ID < assignments[j].ID })
-		for _, a := range assignments {
+		for _, a := range byIP[ip] {
 			line, err := snatRule(a)
 			if err != nil {
 				return "", err
@@ -131,8 +177,7 @@ func Render(st State) (string, error) {
 		settings := settingsByIP[ip] // zero value if absent: no rate limit, logging off
 		acl := append([]model.ACLEntry(nil), aclByIP[ip]...)
 		sort.Slice(acl, func(i, j int) bool { return acl[i].ID < acl[j].ID })
-		assignments := append([]model.Assignment(nil), byIP[ip]...)
-		sort.Slice(assignments, func(i, j int) bool { return assignments[i].ID < assignments[j].ID })
+		assignments := byIP[ip]
 
 		b.WriteString(fmt.Sprintf("\t\t# --- %s ---\n", ip))
 
@@ -192,6 +237,24 @@ func Render(st State) (string, error) {
 	}
 
 	b.WriteString("\n\t\tip daddr @" + ManagedSet + " drop\n")
+	b.WriteString("\t}\n\n")
+
+	// Egress billing: one rule per assignment, matching the same pre-SNAT
+	// source criteria as its own SNAT rule (snatRule), referencing the
+	// named counter declared for it above. Priority 50 runs before
+	// purwabaya_nat's postrouting SNAT (100), symmetric to how the
+	// ingress counter in `inbound` runs before DNAT (-100 vs -110).
+	b.WriteString("\tchain outbound {\n")
+	b.WriteString("\t\ttype filter hook postrouting priority 50;\n")
+	for _, ip := range ips {
+		for _, a := range byIP[ip] {
+			line, err := egressCounterRule(a)
+			if err != nil {
+				return "", err
+			}
+			b.WriteString("\t\t" + line + "\n")
+		}
+	}
 	b.WriteString("\t}\n")
 	b.WriteString("}\n")
 
@@ -271,6 +334,33 @@ func snatRule(a model.Assignment) (string, error) {
 			return fmt.Sprintf("ip saddr %s ip protocol icmp snat to %s", a.LocalIP, a.PublicIP), nil
 		case "any":
 			return fmt.Sprintf("ip saddr %s snat to %s", a.LocalIP, a.PublicIP), nil
+		default:
+			return "", fmt.Errorf("nftx: unknown proto %q", a.Proto)
+		}
+	default:
+		return "", fmt.Errorf("nftx: unknown assignment type %q", a.Type)
+	}
+}
+
+// egressCounterRule renders the egress-billing rule for one assignment.
+// It matches the exact same pre-SNAT source criteria as snatRule, ending
+// in a reference to that assignment's named counter object instead of a
+// snat verdict, so the counter only ever sees that one assignment's own
+// egress traffic.
+func egressCounterRule(a model.Assignment) (string, error) {
+	counterName := fmt.Sprintf("%s%d", EgressCounterPrefix, a.ID)
+	switch a.Type {
+	case model.TypeHostBlock, model.TypeHostPassthru:
+		return fmt.Sprintf("ip saddr %s counter name %q", a.LocalIP, counterName), nil
+	case model.TypePort:
+		switch a.Proto {
+		case "tcp", "udp":
+			return fmt.Sprintf("ip saddr %s %s sport %d counter name %q",
+				a.LocalIP, a.Proto, a.LocalPort, counterName), nil
+		case "icmp":
+			return fmt.Sprintf("ip saddr %s ip protocol icmp counter name %q", a.LocalIP, counterName), nil
+		case "any":
+			return fmt.Sprintf("ip saddr %s counter name %q", a.LocalIP, counterName), nil
 		default:
 			return "", fmt.Errorf("nftx: unknown proto %q", a.Proto)
 		}
