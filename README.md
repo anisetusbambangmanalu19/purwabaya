@@ -73,7 +73,7 @@ instead of applying anything —
 ```sh
 sudo ./purwabaya assign-port --public-ip 203.0.113.30 --public-port 8080 \
     --local-ip 10.0.0.30 --local-port 80 --proto tcp --dry-run
-# {"id": ddmmyy005, "dry_run": true, "dry_run_path": "/tmp/purwabaya-dryrun-....conf"}
+# {"id": 5, "dry_run": true, "dry_run_path": "/tmp/purwabaya-dryrun-....conf"}
 cat /tmp/purwabaya-dryrun-....conf   # review, then re-run the same command without --dry-run
 ```
 
@@ -89,7 +89,7 @@ change before applying anything:
 #  	chain inbound {
 #  		type filter hook prerouting priority -110;
 #  		# --- 203.0.113.240 ---
-# +		ip daddr 203.0.113.240 ip saddr 198.51.100.1 accept comment "id=ddmmyy002;..."
+# +		ip daddr 203.0.113.240 ip saddr 198.51.100.1 accept comment "id=2;..."
 #  
 #  		ip daddr @managed_ips drop
 #  	}

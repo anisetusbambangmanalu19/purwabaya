@@ -52,12 +52,9 @@ dependency.
 Per-rule metadata (ID, type, proto, created-at) that can't be recovered from
 the rule's own match/verdict expressions is packed into the rule's `comment`
 field as `key=value;...` (not JSON — the kernel caps comments at 128 bytes).
-Encode/decode lives in `internal/nftx/comment.go`. IDs are `int32`, formatted
-as `ddmmyy` + a 3-digit zero-padded per-day sequence (e.g. `230726001` for
-the first entry created on 23 Jul 2026), with no clock/DB involved:
-`nftx.NextID` scans the current max same-day ID across loaded
-Assignments+ACL and returns one past it, restarting the sequence at `001`
-each new day.
+Encode/decode lives in `internal/nftx/comment.go`. IDs are `int32`, a plain
+auto-increment with no clock/DB involved: `nftx.NextID` scans the current
+max ID across loaded Assignments+ACL and returns one past it.
 
 Package responsibilities:
 - `internal/model` — `Assignment`/`ACLEntry`/enum types shared everywhere.
