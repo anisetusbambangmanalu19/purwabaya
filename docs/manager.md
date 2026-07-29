@@ -37,21 +37,21 @@ type Manager struct {
 
 func New() *Manager
 
-func (m *Manager) AssignHostBlock(publicIP, localIP string, dryRun bool) (int32, string, error)
+func (m *Manager) AssignHostBlock(publicIP, localIP string, userID int32, dryRun bool) (int32, string, error)
 
-func (m *Manager) AssignHostBlockWithID(id int32, publicIP, localIP string, dryRun bool) (int32, string, error)
+func (m *Manager) AssignHostBlockWithID(id int32, publicIP, localIP string, userID int32, dryRun bool) (int32, string, error)
     AssignHostBlockWithID and AssignHostPassthruWithID apply a mutation with
     a caller-supplied ID instead of generating a fresh one. This exists for
     replica nodes (FR-20): the primary generates the ID once and forwards it
     verbatim so both nodes agree on it.
 
-func (m *Manager) AssignHostPassthru(publicIP, localIP string, dryRun bool) (int32, string, error)
+func (m *Manager) AssignHostPassthru(publicIP, localIP string, userID int32, dryRun bool) (int32, string, error)
 
-func (m *Manager) AssignHostPassthruWithID(id int32, publicIP, localIP string, dryRun bool) (int32, string, error)
+func (m *Manager) AssignHostPassthruWithID(id int32, publicIP, localIP string, userID int32, dryRun bool) (int32, string, error)
 
-func (m *Manager) AssignPort(publicIP string, publicPort int, localIP string, localPort int, proto string, dryRun bool) (int32, string, error)
+func (m *Manager) AssignPort(publicIP string, publicPort int, localIP string, localPort int, proto string, userID int32, dryRun bool) (int32, string, error)
 
-func (m *Manager) AssignPortWithID(id int32, publicIP string, publicPort int, localIP string, localPort int, proto string, dryRun bool) (int32, string, error)
+func (m *Manager) AssignPortWithID(id int32, publicIP string, publicPort int, localIP string, localPort int, proto string, userID int32, dryRun bool) (int32, string, error)
     AssignPortWithID applies a mutation with a caller-supplied ID; see
     AssignHostBlockWithID.
 

@@ -18,6 +18,7 @@ declare -A PACKAGES=(
   [httpapi]="equnix.asia/purwabaya/internal/httpapi"
   [replication]="equnix.asia/purwabaya/internal/replication"
   [auditlog]="equnix.asia/purwabaya/internal/auditlog"
+  [billing]="equnix.asia/purwabaya/internal/billing"
 )
 
 INDEX="$OUT_DIR/README.md"

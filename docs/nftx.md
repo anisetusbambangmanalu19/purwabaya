@@ -20,6 +20,14 @@ const (
 	NatTable    = "purwabaya_nat"
 	FilterTable = "purwabaya_filter"
 	ManagedSet  = "managed_ips"
+
+	// EgressCounterPrefix names the per-assignment named counter object
+	// used for egress billing (dev plan Fase 1's "logic capture packet").
+	// Named counter objects survive Render's flush/rebuild of the table
+	// (verified empirically — flush table clears chain rules, not
+	// standalone objects like counters/sets), unlike an anonymous counter
+	// embedded directly in a rule.
+	EgressCounterPrefix = "egress_"
 )
 const DefaultBackupDir = "/var/backups/purwabaya"
     DefaultBackupDir is where Backup writes snapshots when the caller hasn't
@@ -53,6 +61,14 @@ func DeleteTables() error
     teardown / test reset). Ignores "no such file" errors so it's safe to call
     when the tables don't exist yet.
 
+func FindAssignmentHandle(id int32) (handle uint64, ok bool, err error)
+    FindAssignmentHandle re-reads the live prerouting chain and returns the
+    current nft rule handle for the DNAT rule belonging to assignment id.
+    The handle is only meaningful until the next Apply anywhere in the system
+    (a full re-render/reload reassigns handles for every rule), so callers
+    should treat it as informational rather than something to rely on for later
+    lookups.
+
 func ListRuleset() (string, error)
     ListRuleset returns `nft list ruleset` output, for debugging/verification.
 
@@ -61,17 +77,24 @@ func LoadCounters() (map[string]IPCounter, error)
     looks for rules with comments in the format "cnt;ip=<publicIP>" and extracts
     the counter expression values. Returns a map keyed by public IP.
 
+func LoadEgressCounters() (map[int32]IPCounter, error)
+    LoadEgressCounters reads the named per-assignment egress counter objects
+    (see EgressCounterPrefix in render.go) from the live filter table and
+    returns their current packet/byte totals keyed by assignment ID. Unlike
+    LoadCounters (an anonymous counter embedded in a rule, reset whenever Render
+    flushes the chain), these are named counter objects that survive a full
+    re-render — see egressCounterRule.
+
 func NextID(st State) int32
-    NextID returns the next ID for a State: today's date as ddmmyy followed by
-    a 3-digit zero-padded per-day sequence number, e.g. 230726001 for the first
-    entry created on 23 Jul 2026, 230726002 for the second, and so on (shared
-    sequence across Assignments and ACL entries, per brief BR-01 — "uniform
-    for all kinds of entry"). Since there's no database, the current ruleset
-    itself is the only place an ID sequence can live, so a fresh ID is always
-    derived by scanning it rather than from an in-process counter (which can't
-    survive/coordinate across the separate processes a CLI invocation spawns).
-    The 3-digit sequence caps at 999 entries/day; ddmmyy keeps the whole value
-    well inside int32 range (max ~311299999).
+    NextID returns the next auto-increment ID for a State: one past the highest
+    ID currently present across Assignments and ACL entries (shared sequence,
+    per brief BR-01 — "uniform for all kinds of entry"). Since there's no
+    database, the current ruleset itself is the only place an ID sequence
+    can live, so a fresh ID is always derived by scanning it rather than
+    from a clock or in-process counter (which can't survive/coordinate across
+    the separate processes a CLI invocation spawns). Plain sequential (not
+    date-based) so this same value can double as the billing sequence used to
+    key RuleMapping.bySeq (dev plan §2.3) for mapping to a rule handle.
 
 func Render(st State) (string, error)
     Render builds the full nft(8) script for both tables. It re-validates every
