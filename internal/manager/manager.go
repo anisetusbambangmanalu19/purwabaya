@@ -131,27 +131,27 @@ func aclByIP(all []model.ACLEntry, publicIP string) []model.ACLEntry {
 
 // --- Assignment ---
 
-func (m *Manager) AssignHostBlock(publicIP, localIP string, dryRun bool) (int32, string, error) {
-	return m.assignHost(0, publicIP, localIP, model.TypeHostBlock, dryRun)
+func (m *Manager) AssignHostBlock(publicIP, localIP string, userID int32, dryRun bool) (int32, string, error) {
+	return m.assignHost(0, publicIP, localIP, userID, model.TypeHostBlock, dryRun)
 }
 
-func (m *Manager) AssignHostPassthru(publicIP, localIP string, dryRun bool) (int32, string, error) {
-	return m.assignHost(0, publicIP, localIP, model.TypeHostPassthru, dryRun)
+func (m *Manager) AssignHostPassthru(publicIP, localIP string, userID int32, dryRun bool) (int32, string, error) {
+	return m.assignHost(0, publicIP, localIP, userID, model.TypeHostPassthru, dryRun)
 }
 
 // AssignHostBlockWithID and AssignHostPassthruWithID apply a mutation with
 // a caller-supplied ID instead of generating a fresh one. This exists for
 // replica nodes (FR-20): the primary generates the ID once and forwards it
 // verbatim so both nodes agree on it.
-func (m *Manager) AssignHostBlockWithID(id int32, publicIP, localIP string, dryRun bool) (int32, string, error) {
-	return m.assignHost(id, publicIP, localIP, model.TypeHostBlock, dryRun)
+func (m *Manager) AssignHostBlockWithID(id int32, publicIP, localIP string, userID int32, dryRun bool) (int32, string, error) {
+	return m.assignHost(id, publicIP, localIP, userID, model.TypeHostBlock, dryRun)
 }
 
-func (m *Manager) AssignHostPassthruWithID(id int32, publicIP, localIP string, dryRun bool) (int32, string, error) {
-	return m.assignHost(id, publicIP, localIP, model.TypeHostPassthru, dryRun)
+func (m *Manager) AssignHostPassthruWithID(id int32, publicIP, localIP string, userID int32, dryRun bool) (int32, string, error) {
+	return m.assignHost(id, publicIP, localIP, userID, model.TypeHostPassthru, dryRun)
 }
 
-func (m *Manager) assignHost(id int32, publicIP, localIP string, typ model.AssignmentType, dryRun bool) (int32, string, error) {
+func (m *Manager) assignHost(id int32, publicIP, localIP string, userID int32, typ model.AssignmentType, dryRun bool) (int32, string, error) {
 	if err := validateIP(publicIP); err != nil {
 		return 0, "", err
 	}
@@ -180,6 +180,7 @@ func (m *Manager) assignHost(id int32, publicIP, localIP string, typ model.Assig
 		Type:      typ,
 		PublicIP:  publicIP,
 		LocalIP:   localIP,
+		UserID:    userID,
 		CreatedAt: time.Now(),
 	})
 
@@ -190,17 +191,17 @@ func (m *Manager) assignHost(id int32, publicIP, localIP string, typ model.Assig
 	return id, dryRunPath, nil
 }
 
-func (m *Manager) AssignPort(publicIP string, publicPort int, localIP string, localPort int, proto string, dryRun bool) (int32, string, error) {
-	return m.assignPort(0, publicIP, publicPort, localIP, localPort, proto, dryRun)
+func (m *Manager) AssignPort(publicIP string, publicPort int, localIP string, localPort int, proto string, userID int32, dryRun bool) (int32, string, error) {
+	return m.assignPort(0, publicIP, publicPort, localIP, localPort, proto, userID, dryRun)
 }
 
 // AssignPortWithID applies a mutation with a caller-supplied ID; see
 // AssignHostBlockWithID.
-func (m *Manager) AssignPortWithID(id int32, publicIP string, publicPort int, localIP string, localPort int, proto string, dryRun bool) (int32, string, error) {
-	return m.assignPort(id, publicIP, publicPort, localIP, localPort, proto, dryRun)
+func (m *Manager) AssignPortWithID(id int32, publicIP string, publicPort int, localIP string, localPort int, proto string, userID int32, dryRun bool) (int32, string, error) {
+	return m.assignPort(id, publicIP, publicPort, localIP, localPort, proto, userID, dryRun)
 }
 
-func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP string, localPort int, proto string, dryRun bool) (int32, string, error) {
+func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP string, localPort int, proto string, userID int32, dryRun bool) (int32, string, error) {
 	if err := validateIP(publicIP); err != nil {
 		return 0, "", err
 	}
@@ -255,6 +256,7 @@ func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP 
 		LocalIP:    localIP,
 		LocalPort:  localPort,
 		Proto:      proto,
+		UserID:     userID,
 		CreatedAt:  now,
 	})
 

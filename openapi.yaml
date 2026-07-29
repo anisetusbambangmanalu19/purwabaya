@@ -16,6 +16,7 @@ tags:
   - name: rate-limit-logging
   - name: session
   - name: replication
+  - name: billing
 
 paths:
   /assign/host-block:
@@ -32,6 +33,12 @@ paths:
               properties:
                 public_ip: { type: string, format: ipv4 }
                 local_ip: { type: string, format: ipv4 }
+                user_id:
+                  type: integer
+                  format: int32
+                  description: >
+                    Billed owner of this assignment (dev plan §2.1). Stored
+                    as metadata on the underlying nftables rule.
                 dry_run:
                   type: boolean
                   description: >
@@ -43,7 +50,7 @@ paths:
           description: Created
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/IDResponse" }
+              schema: { $ref: "#/components/schemas/SequenceResponse" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "409": { $ref: "#/components/responses/Conflict" }
 
@@ -61,6 +68,12 @@ paths:
               properties:
                 public_ip: { type: string, format: ipv4 }
                 local_ip: { type: string, format: ipv4 }
+                user_id:
+                  type: integer
+                  format: int32
+                  description: >
+                    Billed owner of this assignment (dev plan §2.1). Stored
+                    as metadata on the underlying nftables rule.
                 dry_run:
                   type: boolean
                   description: >
@@ -72,7 +85,7 @@ paths:
           description: Created
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/IDResponse" }
+              schema: { $ref: "#/components/schemas/SequenceResponse" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "409": { $ref: "#/components/responses/Conflict" }
 
@@ -96,6 +109,13 @@ paths:
                 local_ip: { type: string, format: ipv4 }
                 local_port: { type: integer, minimum: 0, maximum: 65535 }
                 proto: { type: string, enum: [tcp, udp, icmp, any] }
+                user_id:
+                  type: integer
+                  format: int32
+                  description: >
+                    Billed owner of this assignment (dev plan §2.1). Also
+                    disambiguates multiple users sharing one public IP on
+                    different ports for GET /billing.
                 dry_run:
                   type: boolean
                   description: >
@@ -107,23 +127,28 @@ paths:
           description: Created
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/IDResponse" }
+              schema: { $ref: "#/components/schemas/SequenceResponse" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "409": { $ref: "#/components/responses/Conflict" }
 
   /deassign:
     post:
       tags: [assignment]
-      summary: Remove an assignment by ID, with cascade rules per type
+      summary: >
+        Remove an assignment by sequence, with cascade rules per type.
+        sequence is the value returned as `sequence` by the assign
+        endpoints; an unknown or already-consumed sequence 404s against
+        the server's RuleMapping before the assignment lookup ever runs
+        (dev plan §2.2/§2.3).
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [id]
+              required: [sequence]
               properties:
-                id: { type: integer, format: int32 }
+                sequence: { type: integer, format: int64 }
                 dry_run:
                   type: boolean
                   description: >
@@ -320,6 +345,29 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/PendingEntry" }
 
+  /billing:
+    get:
+      tags: [billing]
+      summary: >
+        Report accumulated egress bytes per user_id (dev plan §4), from the
+        in-memory billing ledger populated by the egress collect loop.
+        A user_id with more than one assignment has them summed.
+      parameters:
+        - name: user_id
+          in: query
+          required: false
+          schema: { type: integer, format: int32 }
+          description: Narrow the report to a single user_id.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/BillingSummary" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
   /resync:
     post:
       tags: [replication]
@@ -393,11 +441,24 @@ components:
             - ERR_SESSION_REQUIRED
             - ERR_BAD_JSON
             - ERR_REPLICA_SYNC
+            - ERR_REPLICA_SYNC
 
     IDResponse:
       type: object
       properties:
         id: { type: integer, format: int32 }
+        dry_run: { type: boolean }
+        dry_run_path: { type: string }
+
+    SequenceResponse:
+      type: object
+      description: >
+        Returned by the assign endpoints in place of IDResponse (dev plan
+        §4) — sequence is the same underlying value as an assignment's id,
+        used as the RuleMapping key and as the required `sequence` field
+        on POST /deassign.
+      properties:
+        sequence: { type: integer, format: int64 }
         dry_run: { type: boolean }
         dry_run_path: { type: string }
 
@@ -453,6 +514,7 @@ components:
         local_ip: { type: string }
         local_port: { type: integer }
         proto: { type: string, enum: [tcp, udp, icmp, any] }
+        user_id: { type: integer, format: int32 }
         created_at: { type: string, format: date-time }
 
     IPSettings:
@@ -473,10 +535,35 @@ components:
           items: { $ref: "#/components/schemas/Assignment" }
         settings: { $ref: "#/components/schemas/IPSettings" }
 
+    BillingSummary:
+      type: object
+      properties:
+        user_id: { type: integer, format: int32 }
+        bytes_egress: { type: integer, format: int64 }
+
+    Operation:
+      type: object
+      description: >
+        The exact mutating call that failed to reach a peer, replayed
+        verbatim by POST /resync.
+      properties:
+        method: { type: string, example: POST }
+        path: { type: string, example: /api/v1/assign/host-block }
+        body:
+          type: string
+          format: byte
+          description: >
+            Base64-encoded original request body (Go's []byte -> JSON
+            encoding) — the full payload of the pending operation,
+            including any IPs/ports it carried.
+        session_id: { type: string }
+        assigned_id: { type: integer, format: int32 }
+
     PendingEntry:
       type: object
       properties:
         peer: { type: string }
+        op: { $ref: "#/components/schemas/Operation" }
         attempts: { type: integer }
         last_error: { type: string }
         created_at: { type: string, format: date-time }

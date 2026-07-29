@@ -39,27 +39,27 @@ var assignTypeFromCode = map[string]model.AssignmentType{
 	"pt": model.TypePort,
 }
 
-func encodeAssignmentComment(id int32, ts time.Time, typ model.AssignmentType, proto string) string {
+func encodeAssignmentComment(id int32, ts time.Time, typ model.AssignmentType, proto string, userID int32) string {
 	if proto == "" {
 		proto = "-"
 	}
-	return fmt.Sprintf("id=%d;ts=%d;ty=%s;pr=%s", id, ts.Unix(), assignTypeCode[typ], proto)
+	return fmt.Sprintf("id=%d;ts=%d;ty=%s;pr=%s;uid=%d", id, ts.Unix(), assignTypeCode[typ], proto, userID)
 }
 
-func decodeAssignmentComment(c string) (id int32, ts time.Time, typ model.AssignmentType, proto string, ok bool) {
+func decodeAssignmentComment(c string) (id int32, ts time.Time, typ model.AssignmentType, proto string, userID int32, ok bool) {
 	kv := parseComment(c)
 	idStr, hasID := kv["id"]
 	tyCode, hasTy := kv["ty"]
 	if !hasID || !hasTy {
-		return 0, time.Time{}, "", "", false
+		return 0, time.Time{}, "", "", 0, false
 	}
 	idVal, err := strconv.ParseInt(idStr, 10, 32)
 	if err != nil {
-		return 0, time.Time{}, "", "", false
+		return 0, time.Time{}, "", "", 0, false
 	}
 	typ, hasTyp := assignTypeFromCode[tyCode]
 	if !hasTyp {
-		return 0, time.Time{}, "", "", false
+		return 0, time.Time{}, "", "", 0, false
 	}
 	if tsStr, ok := kv["ts"]; ok {
 		if unix, err := strconv.ParseInt(tsStr, 10, 64); err == nil {
@@ -70,7 +70,12 @@ func decodeAssignmentComment(c string) (id int32, ts time.Time, typ model.Assign
 	if proto == "-" {
 		proto = ""
 	}
-	return int32(idVal), ts, typ, proto, true
+	if uidStr, ok := kv["uid"]; ok {
+		if uidVal, err := strconv.ParseInt(uidStr, 10, 32); err == nil {
+			userID = int32(uidVal)
+		}
+	}
+	return int32(idVal), ts, typ, proto, userID, true
 }
 
 func encodeACLComment(id int32, ts time.Time, action model.ACLAction, autoCreated bool) string {

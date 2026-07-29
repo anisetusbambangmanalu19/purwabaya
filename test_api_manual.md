@@ -6,6 +6,17 @@ Run these commands step by step to test the HTTP API.
 
 ## Setup
 
+### Create the billing checkpoint directory
+```bash
+sudo mkdir -p /mnt/nvme/billing
+```
+
+**Expected result:**
+> No output. Needed before starting `serve` — `Restore()` at startup tolerates
+> a missing directory (treated as fresh start), but the checkpoint loop's
+> periodic write (default every 60s) fails every interval if the directory
+> doesn't exist yet.
+
 ### Build and start server
 ```bash
 make build
@@ -43,13 +54,13 @@ export SID="<paste_session_id_here>"
 curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
-  -d '{"public_ip":"192.168.8.93","local_ip":"10.10.0.2"}'
+  -d '{"public_ip":"192.168.8.93","local_ip":"10.10.0.2","user_id":101}'
 ```
 
-**Expected result:**
+**Expected result (response now returns `sequence`, not `id`):**
 ```json
 {
-  "id": ddmmyy001
+  "sequence": 1
 }
 ```
 
@@ -61,13 +72,13 @@ curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
 curl -X POST http://localhost:8080/api/v1/assign/host-block \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
-  -d '{"public_ip":"192.168.8.94","local_ip":"10.10.0.3"}'
+  -d '{"public_ip":"192.168.8.94","local_ip":"10.10.0.3","user_id":102}'
 ```
 
 **Expected result:**
 ```json
 {
-  "id": ddmmyy002
+  "sequence": 2
 }
 ```
 
@@ -79,13 +90,13 @@ curl -X POST http://localhost:8080/api/v1/assign/host-block \
 curl -X POST http://localhost:8080/api/v1/assign/port \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
-  -d '{"public_ip":"192.168.8.95","public_port":8080,"local_ip":"10.10.0.4","local_port":80,"proto":"tcp"}'
+  -d '{"public_ip":"192.168.8.95","public_port":8080,"local_ip":"10.10.0.4","local_port":80,"proto":"tcp","user_id":103}'
 ```
 
 **Expected result:**
 ```json
 {
-  "id": ddmmyy003
+  "sequence": 3
 }
 ```
 
@@ -97,7 +108,7 @@ curl -X POST http://localhost:8080/api/v1/assign/port \
 curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned
 ```
 
-**Expected result:**
+**Expected result (each assignment inside `assignments` now also carries the `user_id` sent at assign time, e.g. `"user_id": 101`):**
 ```json
 [
   {
@@ -135,7 +146,7 @@ curl -X POST http://localhost:8080/api/v1/firewall/whitelist \
 **Expected result:**
 ```json
 {
-  "id": ddmmyy004
+  "id": 4
 }
 ```
 
@@ -153,7 +164,7 @@ curl -X POST http://localhost:8080/api/v1/firewall/blacklist \
 **Expected result:**
 ```json
 {
-  "id": ddmmyy005
+  "id": 5
 }
 ```
 
@@ -169,7 +180,7 @@ curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/firewall?public_ip=19
 ```json
 [
   {
-    "id": ddmmyy004,
+    "id": 4,
     "public_ip": "192.168.8.94",
     "source_ip": "192.168.8.1",
     "port": 22,
@@ -242,11 +253,11 @@ curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned | python3 -m 
 ## Test 11: Deassign
 
 ```bash
-# Deassign port assignment (ID ddmmyy003)
+# Deassign port assignment (sequence 3, from Test 3's response)
 curl -X POST http://localhost:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
-  -d '{"id":ddmmyy003}'
+  -d '{"sequence":3}'
 ```
 
 **Expected result:**
@@ -302,16 +313,103 @@ curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
 curl -X POST http://localhost:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
-  -d '{"id":9999}'
+  -d '{"sequence":9999}'
+```
+
+**Expected result (RuleMapping never had 9999 stored, so this now fails at the sequence lookup, before ever reaching Manager.Deassign):**
+```json
+{
+  "error": "sequence 9999 not found",
+  "code": "ERR_NOT_FOUND"
+}
+```
+
+---
+
+## Test 15: Deassigning the same sequence twice (RuleMapping cleanup check)
+
+```bash
+# Assign, note the returned sequence
+curl -X POST http://localhost:8080/api/v1/assign/host-block \
+  -H "X-Session-Id: $SID" \
+  -H "Content-Type: application/json" \
+  -d '{"public_ip":"192.168.8.96","local_ip":"10.10.0.5","user_id":104}'
+# => {"sequence": N}
+
+# First deassign: succeeds
+curl -X POST http://localhost:8080/api/v1/deassign \
+  -H "X-Session-Id: $SID" \
+  -H "Content-Type: application/json" \
+  -d '{"sequence":N}'
+```
+
+**Expected result (first call):**
+```json
+{
+  "status": "ok",
+  "cascaded": true
+}
+```
+
+```bash
+# Second deassign of the SAME sequence: RuleMapping entry was deleted after the
+# first successful deassign, so this now 404s instead of "assignment not found"
+curl -X POST http://localhost:8080/api/v1/deassign \
+  -H "X-Session-Id: $SID" \
+  -H "Content-Type: application/json" \
+  -d '{"sequence":N}'
+```
+
+**Expected result (second call):**
+```json
+{
+  "error": "sequence N not found",
+  "code": "ERR_NOT_FOUND"
+}
+```
+
+---
+
+## Test 16: GET /billing
+
+```bash
+curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/billing
+```
+
+**Expected result (array of per-user totals, sorted by user_id; only populated once the egress collect loop has run at least once — see `--counter-interval` on `serve`):**
+```json
+[
+  {"user_id": 101, "bytes_egress": 0},
+  {"user_id": 102, "bytes_egress": 0}
+]
+```
+
+### Filtered by a single user_id
+```bash
+curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/billing?user_id=101"
+```
+
+**Expected result:**
+```json
+[
+  {"user_id": 101, "bytes_egress": 0}
+]
+```
+
+### Invalid user_id (error case)
+```bash
+curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/billing?user_id=notanumber"
 ```
 
 **Expected result:**
 ```json
 {
-  "error": "assignment ID 9999 not found",
-  "code": "ERR_NOT_FOUND"
+  "error": "invalid user_id: notanumber",
+  "code": "ERR_INVALID_PARAM"
 }
 ```
+
+> Note: `bytes_egress` reads 0 until real egress traffic actually flows through an assigned IP and the collect loop (`billingCounter.StartEgressCollectLoop`, same interval as `--counter-interval`) polls it — the named nftables counter itself (`egress_<sequence>`) can be inspected directly with `sudo nft list counter ip purwabaya_filter egress_<sequence>` for a quicker sanity check that traffic is being counted at all.
 
 ---
 
@@ -320,18 +418,19 @@ curl -X POST http://localhost:8080/api/v1/deassign \
 ```bash
 # Deassign all remaining IPs
 curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned
-# Note the IDs and deassign each one
+# Note the sequences (assignment ids) and deassign each one
 
 curl -X POST http://localhost:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
-  -d '{"id":<ID>}'
+  -d '{"sequence":<SEQUENCE>}'
 
 # Stop server
 sudo pkill purwabaya
 
-# Clean counter file
+# Clean counter + billing checkpoint files
 sudo rm -f /var/log/purwabaya/counters.json
+sudo rm -f /mnt/nvme/billing/checkpoint.gob
 ```
 
 ---
@@ -340,17 +439,19 @@ sudo rm -f /var/log/purwabaya/counters.json
 
 | Test | Endpoint | Method | Pass Criteria |
 |------|----------|--------|---------------|
-| 1 | `/assign/host-passthru` | POST | Returns `{"id": N}` |
-| 2 | `/assign/host-block` | POST | Returns `{"id": N}` |
-| 3 | `/assign/port` | POST | Returns `{"id": N}` |
-| 4 | `/assigned` | GET | Returns array of assignments |
-| 5 | `/firewall/whitelist` | POST | Returns `{"id": N}` |
-| 6 | `/firewall/blacklist` | POST | Returns `{"id": N}` |
+| 1 | `/assign/host-passthru` | POST | Request takes `user_id`; returns `{"sequence": N}` |
+| 2 | `/assign/host-block` | POST | Request takes `user_id`; returns `{"sequence": N}` |
+| 3 | `/assign/port` | POST | Request takes `user_id`; returns `{"sequence": N}` |
+| 4 | `/assigned` | GET | Returns array of assignments, each with `user_id` |
+| 5 | `/firewall/whitelist` | POST | Returns `{"id": N}` (unchanged — not in scope of billing rework) |
+| 6 | `/firewall/blacklist` | POST | Returns `{"id": N}` (unchanged) |
 | 7 | `/firewall?public_ip=X` | GET | Returns array of ACL entries |
 | 8 | `/rate-limit` | POST | Returns `{"status": "ok"}` |
 | 9 | `/logging` | POST | Returns `{"status": "ok"}` |
 | 10 | `/assigned` | GET | Settings reflect rate-limit/logging |
-| 11 | `/deassign` | POST | Returns `{"status": "ok", "cascaded": bool}` |
+| 11 | `/deassign` | POST | Request takes `sequence` (was `id`); returns `{"status": "ok", "cascaded": bool}` |
 | 12 | Missing X-Session-Id | POST | Returns ERR_SESSION_REQUIRED |
 | 13 | Invalid IP | POST | Returns ERR_INVALID_PARAM |
-| 14 | ID not found | POST | Returns ERR_NOT_FOUND |
+| 14 | Unknown sequence | POST | Returns ERR_NOT_FOUND — "sequence N not found" (RuleMapping lookup, not Manager) |
+| 15 | Deassign same sequence twice | POST | Second call 404s — RuleMapping entry removed after first success |
+| 16 | `/billing` | GET | Returns per-user_id egress totals; `?user_id=N` filters; invalid `user_id` returns ERR_INVALID_PARAM |

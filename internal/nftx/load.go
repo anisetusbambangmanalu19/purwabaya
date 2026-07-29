@@ -117,11 +117,11 @@ func LoadState() (State, error) {
 		if r.Chain != "prerouting" || r.Comment == "" {
 			continue
 		}
-		id, ts, typ, proto, ok := decodeAssignmentComment(r.Comment)
+		id, ts, typ, proto, userID, ok := decodeAssignmentComment(r.Comment)
 		if !ok {
 			continue
 		}
-		a := model.Assignment{ID: id, Type: typ, Proto: proto, CreatedAt: ts}
+		a := model.Assignment{ID: id, Type: typ, Proto: proto, UserID: userID, CreatedAt: ts}
 		for _, e := range r.Expr {
 			if protocol, field, right, ok := matchField(e); ok {
 				switch {
@@ -272,4 +272,27 @@ func LoadState() (State, error) {
 	}
 
 	return st, nil
+}
+
+// FindAssignmentHandle re-reads the live prerouting chain and returns the
+// current nft rule handle for the DNAT rule belonging to assignment id.
+// The handle is only meaningful until the next Apply anywhere in the
+// system (a full re-render/reload reassigns handles for every rule), so
+// callers should treat it as informational rather than something to rely
+// on for later lookups.
+func FindAssignmentHandle(id int32) (handle uint64, ok bool, err error) {
+	rules, err := listTableJSON(NatTable)
+	if err != nil {
+		return 0, false, err
+	}
+	for _, r := range rules {
+		if r.Chain != "prerouting" || r.Comment == "" {
+			continue
+		}
+		rid, _, _, _, _, ok := decodeAssignmentComment(r.Comment)
+		if ok && rid == id {
+			return uint64(r.Handle), true, nil
+		}
+	}
+	return 0, false, nil
 }

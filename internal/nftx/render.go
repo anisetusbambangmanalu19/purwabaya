@@ -300,7 +300,7 @@ func protoMatch(proto string, port int) string {
 // it — carries the id/type/proto comment (the mirrored SNAT rule does not
 // need one).
 func dnatRule(a model.Assignment) (string, error) {
-	comment := encodeAssignmentComment(a.ID, a.CreatedAt, a.Type, a.Proto)
+	comment := encodeAssignmentComment(a.ID, a.CreatedAt, a.Type, a.Proto, a.UserID)
 	switch a.Type {
 	case model.TypeHostBlock, model.TypeHostPassthru:
 		return fmt.Sprintf("ip daddr %s dnat to %s comment %q", a.PublicIP, a.LocalIP, comment), nil

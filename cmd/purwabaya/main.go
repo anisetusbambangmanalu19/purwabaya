@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"equnix.asia/purwabaya/internal/auditlog"
+	"equnix.asia/purwabaya/internal/billing"
 	"equnix.asia/purwabaya/internal/counter"
 	"equnix.asia/purwabaya/internal/httpapi"
 	"equnix.asia/purwabaya/internal/manager"
@@ -124,9 +125,9 @@ snapshot fails, the apply is refused rather than proceeding unbacked-up.
 
 Commands (mutating ones take --dry-run: write & syntax-check the would-be
 nft(8) script to a temp .conf for review, without touching the live ruleset):
-  assign-host-block     --public-ip IP --local-ip IP [--dry-run]
-  assign-host-passthru  --public-ip IP --local-ip IP [--dry-run]
-  assign-port           --public-ip IP --public-port N --local-ip IP --local-port N --proto tcp|udp|icmp|any [--dry-run]
+  assign-host-block     --public-ip IP --local-ip IP [--user-id N] [--dry-run]
+  assign-host-passthru  --public-ip IP --local-ip IP [--user-id N] [--dry-run]
+  assign-port           --public-ip IP --public-port N --local-ip IP --local-port N --proto tcp|udp|icmp|any [--user-id N] [--dry-run]
   deassign               --id ID [--dry-run]
   whitelist              --public-ip IP [--source-ip IP] [--port N] [--force] [--dry-run]
   blacklist              --public-ip IP [--source-ip IP] [--port N] [--force] [--dry-run]
@@ -136,6 +137,7 @@ nft(8) script to a temp .conf for review, without touching the live ruleset):
   logging                --public-ip IP --enabled true|false [--dry-run]
   serve                  [--addr :8080] [--replicas host1,host2] [--mode eventual|strict] [--node-id name]
                          [--counter-interval 60s] [--no-counters] [--influxdb URL]
+                         [--checkpoint-path /mnt/nvme/billing/checkpoint.gob] [--checkpoint-interval 60s]
 `)
 }
 
@@ -182,10 +184,11 @@ func cmdAssignHostBlock(m *manager.Manager, args []string) error {
 	fs := flag.NewFlagSet("assign-host-block", flag.ExitOnError)
 	publicIP := fs.String("public-ip", "", "public IP")
 	localIP := fs.String("local-ip", "", "local IP")
+	userID := fs.Int("user-id", 0, "user ID (dev plan §2.1)")
 	dryRun := fs.Bool("dry-run", false, "write & check the script, don't apply")
 	fs.Parse(args)
 
-	id, dryRunPath, err := m.AssignHostBlock(*publicIP, *localIP, *dryRun)
+	id, dryRunPath, err := m.AssignHostBlock(*publicIP, *localIP, int32(*userID), *dryRun)
 	if err != nil {
 		return err
 	}
@@ -197,10 +200,11 @@ func cmdAssignHostPassthru(m *manager.Manager, args []string) error {
 	fs := flag.NewFlagSet("assign-host-passthru", flag.ExitOnError)
 	publicIP := fs.String("public-ip", "", "public IP")
 	localIP := fs.String("local-ip", "", "local IP")
+	userID := fs.Int("user-id", 0, "user ID (dev plan §2.1)")
 	dryRun := fs.Bool("dry-run", false, "write & check the script, don't apply")
 	fs.Parse(args)
 
-	id, dryRunPath, err := m.AssignHostPassthru(*publicIP, *localIP, *dryRun)
+	id, dryRunPath, err := m.AssignHostPassthru(*publicIP, *localIP, int32(*userID), *dryRun)
 	if err != nil {
 		return err
 	}
@@ -215,10 +219,11 @@ func cmdAssignPort(m *manager.Manager, args []string) error {
 	localIP := fs.String("local-ip", "", "local IP")
 	localPort := fs.Int("local-port", 0, "local port (0 for icmp/any)")
 	proto := fs.String("proto", "tcp", "tcp|udp|icmp|any")
+	userID := fs.Int("user-id", 0, "user ID (dev plan §2.1)")
 	dryRun := fs.Bool("dry-run", false, "write & check the script, don't apply")
 	fs.Parse(args)
 
-	id, dryRunPath, err := m.AssignPort(*publicIP, *publicPort, *localIP, *localPort, *proto, *dryRun)
+	id, dryRunPath, err := m.AssignPort(*publicIP, *publicPort, *localIP, *localPort, *proto, int32(*userID), *dryRun)
 	if err != nil {
 		return err
 	}
@@ -336,6 +341,8 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	counterInterval := fs.Duration("counter-interval", counter.DefaultInterval, "counter polling interval")
 	noCounters := fs.Bool("no-counters", false, "disable counter collection")
 	influxURL := fs.String("influxdb", "", "InfluxDB write URL (e.g., http://localhost:8086/write?db=purwabaya)")
+	checkpointPath := fs.String("checkpoint-path", billing.DefaultCheckpointPath, "billing checkpoint file path")
+	checkpointInterval := fs.Duration("checkpoint-interval", billing.DefaultCheckpointInterval, "billing checkpoint interval")
 	fs.Parse(args)
 
 	var peers []string
@@ -360,7 +367,19 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 		coll.Start()
 	}
 
-	srv := httpapi.New(m, repl, logger)
+	// Restore the billing ledger before the HTTP server starts accepting
+	// traffic (dev plan §3.4), then start its periodic checkpoint loop. A
+	// failed restore (corrupt/unreadable checkpoint) is logged, not fatal —
+	// the checkpoint is a safety net, not the source of truth, so it must
+	// never block purwabaya's primary NAT/firewall function from starting.
+	billingCounter := billing.New()
+	if err := billingCounter.Restore(*checkpointPath); err != nil {
+		logger.Printf("billing checkpoint restore failed, starting with an empty ledger: %v", err)
+	}
+	stopCheckpointLoop := billingCounter.StartCheckpointLoop(*checkpointInterval, *checkpointPath)
+	stopEgressCollectLoop := billingCounter.StartEgressCollectLoop(*counterInterval)
+
+	srv := httpapi.New(m, repl, logger, billingCounter)
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),
@@ -401,6 +420,8 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	if coll != nil {
 		coll.Stop()
 	}
+	stopCheckpointLoop()
+	stopEgressCollectLoop()
 
 	logger.Printf("shutdown complete")
 	return nil

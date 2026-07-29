@@ -24,6 +24,16 @@ sudo nft delete table ip purwabaya_nat 2>/dev/null; sudo nft delete table ip pur
 **Expected result:**
 > No output (tables deleted or didn't exist)
 
+### Create the billing checkpoint directory
+```bash
+sudo mkdir -p /mnt/nvme/billing
+```
+
+**Expected result:**
+> No output. Needed before starting `serve` — `Restore()` at startup tolerates
+> a missing directory (treated as fresh start), but the checkpoint loop's
+> periodic write fails every interval if the directory doesn't exist yet.
+
 ---
 
 ## Test 1: Counter rule rendered in nftables
@@ -36,7 +46,7 @@ sudo ./purwabaya assign-host-block --public-ip 203.0.113.50 --local-ip 10.0.0.50
 **Expected result:**
 ```json
 {
-  "id": ddmmyy001
+  "id": 1
 }
 ```
 
@@ -62,7 +72,7 @@ sudo ./purwabaya assign-host-block --public-ip 203.0.113.51 --local-ip 10.0.0.51
 **Expected result:**
 ```json
 {
-  "id": ddmmyy002
+  "id": 2
 }
 ```
 
@@ -172,9 +182,9 @@ sudo ./purwabaya assigned
 ]
 ```
 
-### Deassign one IP (use ID ddmmyy002 for 203.0.113.51)
+### Deassign one IP (use ID 2 for 203.0.113.51)
 ```bash
-sudo ./purwabaya deassign --id ddmmyy002
+sudo ./purwabaya deassign --id 2
 ```
 
 **Expected result:**
@@ -201,7 +211,7 @@ ip daddr 203.0.113.50 counter packets 0 bytes 0 comment "cnt;ip=203.0.113.50"
 
 ### Deassign the last IP
 ```bash
-sudo ./purwabaya deassign --id ddmmyy001
+sudo ./purwabaya deassign --id 1
 ```
 
 **Expected result:**
@@ -264,12 +274,126 @@ sudo pkill -f "purwabaya serve"
 
 ---
 
+## Test 9: user_id stored on assign, plain sequential ID
+
+### Clean slate
+```bash
+sudo nft delete table ip purwabaya_nat 2>/dev/null; sudo nft delete table ip purwabaya_filter 2>/dev/null
+```
+
+### Assign with --user-id
+```bash
+sudo ./purwabaya assign-host-block --public-ip 203.0.113.60 --local-ip 10.0.0.60 --user-id 42
+```
+
+**Expected result (plain sequential id, no more ddmmyy prefix):**
+```json
+{
+  "id": 1
+}
+```
+
+### Check user_id landed in the rule comment
+```bash
+sudo nft list table ip purwabaya_nat | grep "uid="
+```
+
+**Expected result:**
+```
+ip daddr 203.0.113.60 dnat to 10.0.0.60 comment "id=1;ts=...;ty=hb;pr=-;uid=42"
+```
+
+### Assign a second one, confirm ID just increments (no date prefix, no per-day reset)
+```bash
+sudo ./purwabaya assign-host-block --public-ip 203.0.113.61 --local-ip 10.0.0.61 --user-id 7
+```
+
+**Expected result:**
+```json
+{
+  "id": 2
+}
+```
+
+### Deassign still works the same way (--id, unchanged at CLI level)
+```bash
+sudo ./purwabaya deassign --id 1
+sudo ./purwabaya deassign --id 2
+```
+
+**Expected result (both):**
+```json
+{
+  "status": "ok",
+  "cascaded": true
+}
+```
+
+> Note: the HTTP API's `/api/v1/deassign` now takes `{"sequence": N}` instead of `{"id": N}` (same numeric value, different field name, plus a RuleMapping existence check) — the CLI's `deassign --id` flag itself didn't change.
+
+---
+
+## Test 10: Billing checkpoint created & restored across restart
+
+### Remove any previous checkpoint
+```bash
+sudo mkdir -p /mnt/nvme/billing
+sudo rm -f /mnt/nvme/billing/checkpoint.gob
+```
+
+### Start server with a short checkpoint interval
+```bash
+sudo ./purwabaya serve --checkpoint-interval 3s &
+```
+
+**Expected result (no error restoring — file doesn't exist yet, treated as fresh start):**
+```
+[purwabaya] counter collector started (interval=60s, output=/var/log/purwabaya/counters.json)
+[purwabaya] purwabaya HTTP API listening on :8080 (replication mode=eventual, peers=[])
+```
+
+### Wait for at least one checkpoint cycle
+```bash
+sleep 4
+ls -la /mnt/nvme/billing/checkpoint.gob
+```
+
+**Expected result:**
+> File exists. Ledger is populated per-assignment by the egress collect loop
+> (`CollectEgress`, same interval as `--counter-interval`) whenever there's an
+> active assignment with egress traffic — empty only if nothing's assigned yet
+> or no egress traffic has flowed through an assigned IP.
+
+### Stop and restart the server, confirm Restore doesn't error
+```bash
+sudo pkill -f "purwabaya serve"
+sleep 1
+sudo ./purwabaya serve --checkpoint-interval 3s &
+sleep 1
+sudo pkill -f "purwabaya serve"
+```
+
+**Expected result:** clean startup/shutdown both times, no `checkpoint error` or restore failure logged.
+
+### Custom path/interval flags
+```bash
+sudo ./purwabaya serve --checkpoint-path /tmp/purwabaya-checkpoint-test.gob --checkpoint-interval 2s &
+sleep 3
+ls -la /tmp/purwabaya-checkpoint-test.gob
+sudo pkill -f "purwabaya serve"
+```
+
+**Expected result:** checkpoint file created at the custom path instead of the default.
+
+---
+
 ## Cleanup
 
 ```bash
 sudo nft delete table ip purwabaya_nat 2>/dev/null
 sudo nft delete table ip purwabaya_filter 2>/dev/null
 sudo rm -f /var/log/purwabaya/counters.json
+sudo rm -f /mnt/nvme/billing/checkpoint.gob /tmp/purwabaya-checkpoint-test.gob
 ```
 
 **Expected result:**
@@ -289,3 +413,5 @@ sudo rm -f /var/log/purwabaya/counters.json
 | 6 | Deassign removes counter | Only deassigned IP's counter removed |
 | 7 | Full cascade | All counter rules removed |
 | 8 | --no-counters flag | No counter file created |
+| 9 | user_id + plain sequential ID | `uid=N` in rule comment, IDs increment without date prefix |
+| 10 | Billing checkpoint | `checkpoint.gob` created/restored across restart, custom path/interval flags work |

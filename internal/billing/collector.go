@@ -31,7 +31,7 @@ func (c *Counter) CollectEgress() error {
 			continue
 		}
 		duration := uint32(now.Sub(a.CreatedAt).Seconds())
-		c.Upsert(a.ID, 0, ipToUint32(a.LocalIP), cnt.Bytes, duration, now)
+		c.Upsert(a.ID, a.UserID, ipToUint32(a.LocalIP), cnt.Bytes, duration, now)
 	}
 	return nil
 }

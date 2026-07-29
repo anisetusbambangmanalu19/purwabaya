@@ -41,7 +41,7 @@ func TestHostBlockThenWhitelist(t *testing.T) {
 	requireRoot(t)
 	m := newTestManager(t)
 
-	id, _, err := m.AssignHostBlock("203.0.113.101", "10.0.0.101", false)
+	id, _, err := m.AssignHostBlock("203.0.113.101", "10.0.0.101", 0, false)
 	if err != nil {
 		t.Fatalf("AssignHostBlock: %v", err)
 	}
@@ -98,11 +98,11 @@ func TestPortAssignmentPartialCascade(t *testing.T) {
 	requireRoot(t)
 	m := newTestManager(t)
 
-	id1, _, err := m.AssignPort("203.0.113.102", 8080, "10.0.0.102", 80, "tcp", false)
+	id1, _, err := m.AssignPort("203.0.113.102", 8080, "10.0.0.102", 80, "tcp", 0, false)
 	if err != nil {
 		t.Fatalf("AssignPort 1: %v", err)
 	}
-	id2, _, err := m.AssignPort("203.0.113.102", 9090, "10.0.0.102", 90, "tcp", false)
+	id2, _, err := m.AssignPort("203.0.113.102", 9090, "10.0.0.102", 90, "tcp", 0, false)
 	if err != nil {
 		t.Fatalf("AssignPort 2: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestPassthruBlacklistNotRedundant(t *testing.T) {
 	requireRoot(t)
 	m := newTestManager(t)
 
-	if _, _, err := m.AssignHostPassthru("203.0.113.103", "10.0.0.103", false); err != nil {
+	if _, _, err := m.AssignHostPassthru("203.0.113.103", "10.0.0.103", 0, false); err != nil {
 		t.Fatalf("AssignHostPassthru: %v", err)
 	}
 	if !rulesetContains(t, "ip daddr 203.0.113.103 accept") {

@@ -22,6 +22,7 @@ type Assignment struct {
 	LocalIP    string         `json:"local_ip"`
 	LocalPort  int            `json:"local_port,omitempty"`
 	Proto      string         `json:"proto,omitempty"` // tcp/udp/icmp/any, TypePort only
+	UserID     int32          `json:"user_id,omitempty"`
 	CreatedAt  time.Time      `json:"created_at"`
 }
 

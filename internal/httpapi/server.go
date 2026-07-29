@@ -7,29 +7,65 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"sort"
+	"strconv"
 
+	"equnix.asia/purwabaya/internal/billing"
 	"equnix.asia/purwabaya/internal/manager"
 	"equnix.asia/purwabaya/internal/model"
+	"equnix.asia/purwabaya/internal/nftx"
 	"equnix.asia/purwabaya/internal/replication"
 )
 
 type Server struct {
-	mgr    *manager.Manager
-	repl   replication.Replicator
-	logger *log.Logger
+	mgr     *manager.Manager
+	repl    replication.Replicator
+	logger  *log.Logger
+	mapping *billing.RuleMapping
+	billing *billing.Counter
 }
 
 // New builds a Server. logger may be nil, in which case requests are
 // logged to stderr (see auditlog.Open, which callers typically use to
-// build this logger from --log-file).
-func New(mgr *manager.Manager, repl replication.Replicator, logger *log.Logger) *Server {
+// build this logger from --log-file). billingCounter is the ledger
+// populated by the egress collect loop (dev plan Fase 1) — GET /billing
+// reads from it.
+func New(mgr *manager.Manager, repl replication.Replicator, logger *log.Logger, billingCounter *billing.Counter) *Server {
 	if logger == nil {
 		logger = log.New(os.Stderr, "", log.LstdFlags)
 	}
-	return &Server{mgr: mgr, repl: repl, logger: logger}
+	return &Server{mgr: mgr, repl: repl, logger: logger, mapping: billing.NewRuleMapping(), billing: billingCounter}
+}
+
+// storeRuleMapping records the sequence -> rule handle mapping for a just
+// -created assignment (dev plan §2.1/§2.3). The handle is re-read from the
+// live ruleset right after apply, since Apply itself doesn't return one;
+// it's best-effort (a lookup failure just means no mapping is stored) and
+// only ever informational — a subsequent unrelated mutation elsewhere
+// reassigns handles for every rule via the full re-render/reload, so
+// nothing here relies on the handle staying valid for the deassign path.
+func (s *Server) storeRuleMapping(sequence int32, userID int32) {
+	handle, ok, err := nftx.FindAssignmentHandle(sequence)
+	if err != nil || !ok {
+		return
+	}
+	s.mapping.Store(uint64(sequence), billing.RuleHandle{
+		UserID: userID,
+		Table:  nftx.NatTable,
+		Chain:  "prerouting",
+		Handle: handle,
+	})
+}
+
+// assignResponse builds the JSON body for an assign endpoint: sequence
+// (dev plan §4 — replaces "id" for assign responses), plus dry-run fields
+// when dryRunPath is non-empty.
+func assignResponse(sequence uint64, dryRunPath string) map[string]any {
+	return withDryRun(map[string]any{"sequence": sequence}, dryRunPath)
 }
 
 func (s *Server) Handler() http.Handler {
@@ -48,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/session", s.handleMintSession)
 	mux.HandleFunc("GET /api/v1/sync-status", s.handleSyncStatus)
 	mux.HandleFunc("POST /api/v1/resync", s.handleResync)
+	mux.HandleFunc("GET /api/v1/billing", s.handleGetBilling)
 
 	return loggingMiddleware(s.logger, sessionMiddleware(mux))
 }
@@ -98,12 +135,10 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-// mutationResponse builds the JSON body for a create-style endpoint
-// (assign/whitelist/blacklist): the generated id, plus dry-run fields when
-// dryRunPath is non-empty — in dry-run mode nothing was applied, id is
-// only what *would* be assigned.
-func mutationResponse(id int32, dryRunPath string) map[string]any {
-	resp := map[string]any{"id": id}
+// withDryRun adds dry_run/dry_run_path to resp when dryRunPath is
+// non-empty — in dry-run mode nothing was applied, so resp's other fields
+// (id/sequence/status) only describe what *would* happen.
+func withDryRun(resp map[string]any, dryRunPath string) map[string]any {
 	if dryRunPath != "" {
 		resp["dry_run"] = true
 		resp["dry_run_path"] = dryRunPath
@@ -111,94 +146,97 @@ func mutationResponse(id int32, dryRunPath string) map[string]any {
 	return resp
 }
 
+// mutationResponse builds the JSON body for a create-style endpoint
+// (whitelist/blacklist): the generated id, plus dry-run fields.
+func mutationResponse(id int32, dryRunPath string) map[string]any {
+	return withDryRun(map[string]any{"id": id}, dryRunPath)
+}
+
 func statusResponse(dryRunPath string) map[string]any {
-	resp := map[string]any{"status": "ok"}
-	if dryRunPath != "" {
-		resp["dry_run"] = true
-		resp["dry_run_path"] = dryRunPath
-	}
-	return resp
+	return withDryRun(map[string]any{"status": "ok"}, dryRunPath)
 }
 
 // --- Assignment ---
 
-type assignHostRequest struct {
-	PublicIP string `json:"public_ip"`
-	LocalIP  string `json:"local_ip"`
-	DryRun   bool   `json:"dry_run,omitempty"`
+// assignRequest is shared by all three assign endpoints. public_port,
+// local_port, and proto are only meaningful for /assign/port — host-block
+// and host-passthru ignore them (a public IP is either host-dedicated or
+// a set of port assignments, never both, per BR-08).
+type assignRequest struct {
+	PublicIP   string `json:"public_ip"`
+	PublicPort int    `json:"public_port,omitempty"`
+	LocalIP    string `json:"local_ip"`
+	LocalPort  int    `json:"local_port,omitempty"`
+	Proto      string `json:"proto,omitempty"`
+	UserID     int32  `json:"user_id"`
+	DryRun     bool   `json:"dry_run,omitempty"`
 }
 
 func (s *Server) handleAssignHostBlock(w http.ResponseWriter, r *http.Request) {
-	var req assignHostRequest
+	var req assignRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, dryRunPath, err := s.mgr.AssignHostBlockWithID(replicaAssignedID(r), req.PublicIP, req.LocalIP, req.DryRun)
+	id, dryRunPath, err := s.mgr.AssignHostBlockWithID(replicaAssignedID(r), req.PublicIP, req.LocalIP, req.UserID, req.DryRun)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	if dryRunPath == "" {
+		s.storeRuleMapping(id, req.UserID)
 		if err := s.replicate(r, "POST", "/api/v1/assign/host-block", req, id); err != nil {
 			writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 			return
 		}
 	}
-	writeJSON(w, http.StatusCreated, mutationResponse(id, dryRunPath))
+	writeJSON(w, http.StatusCreated, assignResponse(uint64(id), dryRunPath))
 }
 
 func (s *Server) handleAssignHostPassthru(w http.ResponseWriter, r *http.Request) {
-	var req assignHostRequest
+	var req assignRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, dryRunPath, err := s.mgr.AssignHostPassthruWithID(replicaAssignedID(r), req.PublicIP, req.LocalIP, req.DryRun)
+	id, dryRunPath, err := s.mgr.AssignHostPassthruWithID(replicaAssignedID(r), req.PublicIP, req.LocalIP, req.UserID, req.DryRun)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	if dryRunPath == "" {
+		s.storeRuleMapping(id, req.UserID)
 		if err := s.replicate(r, "POST", "/api/v1/assign/host-passthru", req, id); err != nil {
 			writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 			return
 		}
 	}
-	writeJSON(w, http.StatusCreated, mutationResponse(id, dryRunPath))
-}
-
-type assignPortRequest struct {
-	PublicIP   string `json:"public_ip"`
-	PublicPort int    `json:"public_port"`
-	LocalIP    string `json:"local_ip"`
-	LocalPort  int    `json:"local_port"`
-	Proto      string `json:"proto"`
-	DryRun     bool   `json:"dry_run,omitempty"`
+	writeJSON(w, http.StatusCreated, assignResponse(uint64(id), dryRunPath))
 }
 
 func (s *Server) handleAssignPort(w http.ResponseWriter, r *http.Request) {
-	var req assignPortRequest
+	var req assignRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	id, dryRunPath, err := s.mgr.AssignPortWithID(replicaAssignedID(r), req.PublicIP, req.PublicPort, req.LocalIP, req.LocalPort, req.Proto, req.DryRun)
+	id, dryRunPath, err := s.mgr.AssignPortWithID(replicaAssignedID(r), req.PublicIP, req.PublicPort, req.LocalIP, req.LocalPort, req.Proto, req.UserID, req.DryRun)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	if dryRunPath == "" {
+		s.storeRuleMapping(id, req.UserID)
 		if err := s.replicate(r, "POST", "/api/v1/assign/port", req, id); err != nil {
 			writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 			return
 		}
 	}
-	writeJSON(w, http.StatusCreated, mutationResponse(id, dryRunPath))
+	writeJSON(w, http.StatusCreated, assignResponse(uint64(id), dryRunPath))
 }
 
 // --- Deassignment ---
 
 type deassignRequest struct {
-	ID     int32 `json:"id"`
-	DryRun bool  `json:"dry_run,omitempty"`
+	Sequence uint64 `json:"sequence"`
+	DryRun   bool   `json:"dry_run,omitempty"`
 }
 
 func (s *Server) handleDeassign(w http.ResponseWriter, r *http.Request) {
@@ -206,12 +244,24 @@ func (s *Server) handleDeassign(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	cascaded, dryRunPath, err := s.mgr.Deassign(req.ID, req.DryRun)
+
+	// dev plan §2.2/§2.3: resolve the sequence through RuleMapping before
+	// doing anything else. The stored RuleHandle itself isn't used to
+	// locate/delete the rule (see storeRuleMapping — handles don't survive
+	// unrelated mutations under the full re-render model), this lookup is
+	// the existence/audit check the plan calls for.
+	if _, ok := s.mapping.Get(req.Sequence); !ok {
+		writeErrorCode(w, http.StatusNotFound, "ERR_NOT_FOUND", fmt.Sprintf("sequence %d not found", req.Sequence))
+		return
+	}
+
+	cascaded, dryRunPath, err := s.mgr.Deassign(int32(req.Sequence), req.DryRun)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	if dryRunPath == "" {
+		s.mapping.Delete(req.Sequence)
 		if err := s.replicate(r, "POST", "/api/v1/deassign", req, 0); err != nil {
 			writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 			return
@@ -293,6 +343,53 @@ func (s *Server) handleGetAssignedIPs(w http.ResponseWriter, r *http.Request) {
 		summaries = []model.AssignedIPSummary{}
 	}
 	writeJSON(w, http.StatusOK, summaries)
+}
+
+// --- Billing (dev plan §4) ---
+
+type billingSummary struct {
+	UserID      int32  `json:"user_id"`
+	BytesEgress uint64 `json:"bytes_egress"`
+}
+
+// handleGetBilling reports accumulated egress per user_id, aggregated
+// from billing.Counter's records (dev plan §4: "Report berbasis akumulasi
+// per user_id, agregasi dari []EgressRecord"). A user_id with more than
+// one assignment (e.g. same public IP, different ports) has its
+// assignments summed into a single total here. An optional ?user_id=N
+// query narrows the report to just that user.
+func (s *Server) handleGetBilling(w http.ResponseWriter, r *http.Request) {
+	var filterUserID int32
+	hasFilter := false
+	if v := r.URL.Query().Get("user_id"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 32)
+		if err != nil {
+			writeErrorCode(w, http.StatusBadRequest, "ERR_INVALID_PARAM", "invalid user_id: "+v)
+			return
+		}
+		filterUserID = int32(n)
+		hasFilter = true
+	}
+
+	totals := map[int32]uint64{}
+	for _, rec := range s.billing.Records() {
+		if hasFilter && rec.UserID != filterUserID {
+			continue
+		}
+		totals[rec.UserID] += rec.BytesEgress
+	}
+
+	userIDs := make([]int32, 0, len(totals))
+	for uid := range totals {
+		userIDs = append(userIDs, uid)
+	}
+	sort.Slice(userIDs, func(i, j int) bool { return userIDs[i] < userIDs[j] })
+
+	out := make([]billingSummary, 0, len(userIDs))
+	for _, uid := range userIDs {
+		out = append(out, billingSummary{UserID: uid, BytesEgress: totals[uid]})
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // --- Rate limiting & logging ---
@@ -380,5 +477,5 @@ func (s *Server) handleResync(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusBadGateway, "ERR_REPLICA_SYNC", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, statusResponse(""))
 }
