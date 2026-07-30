@@ -2,9 +2,12 @@
 // from the brief (assign/deassign, firewall exceptions, rate-limit,
 // logging, listing). It owns validation, cascade/redundancy rules, and
 // drives nftx: load the current desired-state from the live kernel
-// ruleset (nftx.LoadState), mutate it in memory, then render+reload
-// (nftx.Render/Apply). There is no separate database — the kernel
-// ruleset, via its rule comments, is the single source of truth.
+// ruleset (nftx.LoadState/LoadHandles), then apply a small, targeted
+// add/insert/delete script for exactly the one thing that changed
+// (nftx.AssignScript/DeassignScript/BlacklistScript/WhitelistScript/
+// RateLimitScript/LoggingScript) via nftx.Apply. There is no separate
+// database — the kernel ruleset, via its rule comments, is the single
+// source of truth.
 package manager
 
 import (
@@ -27,9 +30,10 @@ func New() *Manager {
 }
 
 // SetBackupDir overrides where Backup snapshots go before every real
-// apply (see save). Call this once during startup, before any concurrent
-// use of the Manager (CLI dispatch / HTTP serving begins) — backupDir is
-// read without locking, same as any other one-time process config.
+// apply (see applyScript). Call this once during startup, before any
+// concurrent use of the Manager (CLI dispatch / HTTP serving begins) —
+// backupDir is read without locking, same as any other one-time process
+// config.
 func (m *Manager) SetBackupDir(dir string) {
 	m.backupDir = dir
 }
@@ -42,19 +46,43 @@ func (m *Manager) load() (nftx.State, error) {
 	return st, nil
 }
 
-// save renders the full desired state and, unless dryRun is set, applies
-// it to the kernel. Every real apply is preceded by a snapshot of the
-// current live state to backupDir (nftx.Backup) — if that snapshot fails,
-// the apply is refused rather than proceeding unbacked-up. In dry-run
-// mode nothing is applied — the rendered script is written to a temp
-// .conf file and syntax-checked (never touching the live ruleset), and
-// its path is returned so the caller can review it before repeating the
-// same call without dryRun.
-func (m *Manager) save(st nftx.State, dryRun bool) (dryRunPath string, err error) {
-	script, err := nftx.Render(st)
-	if err != nil {
-		return "", newErr(ErrInternal, "render ruleset: %v", err)
+// loadForMutation is the read side every mutation starts with: Bootstrap
+// idempotently creates the tables/chains/set/catchall rule the very first
+// time (a no-op every time after), then State (for validation/cascade
+// logic, unchanged from before) and Handles (the rule handles the
+// incremental scripts in nftx/incremental.go need to anchor inserts and
+// locate deletes) are read — two separate `nft -j list table` calls
+// rather than one combined read, a deliberate simplicity-over-micro-
+// optimization tradeoff: the read side was never the expensive part (the
+// full flush+rebuild WRITE was), so doubling it is a fine price for
+// keeping LoadState/LoadHandles as two independent, easier-to-reason-
+// about parsers over the same JSON.
+func (m *Manager) loadForMutation() (nftx.State, nftx.Handles, error) {
+	if err := nftx.Bootstrap(); err != nil {
+		return nftx.State{}, nftx.Handles{}, newErr(ErrInternal, "bootstrap: %v", err)
 	}
+	st, err := m.load()
+	if err != nil {
+		return nftx.State{}, nftx.Handles{}, err
+	}
+	h, err := nftx.LoadHandles()
+	if err != nil {
+		return nftx.State{}, nftx.Handles{}, newErr(ErrInternal, "load handles: %v", err)
+	}
+	return st, h, nil
+}
+
+// applyScript is the write side every mutation ends with: a small,
+// pre-built nft(8) script (a handful of add/insert/delete statements from
+// nftx/incremental.go) instead of Render's full-table rebuild. Real
+// applies are still preceded by a snapshot of the current live state to
+// backupDir (nftx.Backup) — if that snapshot fails, the apply is refused
+// rather than proceeding unbacked-up, unchanged from before. In dry-run
+// mode nothing is applied — the script is written to a temp .conf file
+// and syntax-checked (never touching the live ruleset), and its path is
+// returned so the caller can review it before repeating the same call
+// without dryRun.
+func (m *Manager) applyScript(script string, dryRun bool) (dryRunPath string, err error) {
 	if dryRun {
 		path, err := nftx.WriteDryRun(script)
 		if err != nil {
@@ -129,6 +157,15 @@ func aclByIP(all []model.ACLEntry, publicIP string) []model.ACLEntry {
 	return out
 }
 
+func settingsForIP(all []model.IPSettings, publicIP string) model.IPSettings {
+	for _, s := range all {
+		if s.PublicIP == publicIP {
+			return s
+		}
+	}
+	return model.IPSettings{PublicIP: publicIP}
+}
+
 // --- Assignment ---
 
 func (m *Manager) AssignHostBlock(publicIP, localIP string, userID int32, dryRun bool) (int32, string, error) {
@@ -162,7 +199,7 @@ func (m *Manager) assignHost(id int32, publicIP, localIP string, userID int32, t
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	st, err := m.load()
+	st, h, err := m.loadForMutation()
 	if err != nil {
 		return 0, "", err
 	}
@@ -175,16 +212,21 @@ func (m *Manager) assignHost(id int32, publicIP, localIP string, userID int32, t
 	if id == 0 {
 		id = nftx.NextID(st)
 	}
-	st.Assignments = append(st.Assignments, model.Assignment{
+	a := model.Assignment{
 		ID:        id,
 		Type:      typ,
 		PublicIP:  publicIP,
 		LocalIP:   localIP,
 		UserID:    userID,
 		CreatedAt: time.Now(),
-	})
+	}
 
-	dryRunPath, err := m.save(st, dryRun)
+	script, err := nftx.AssignScript(a, true, h)
+	if err != nil {
+		return 0, "", newErr(ErrInternal, "render assign script: %v", err)
+	}
+
+	dryRunPath, err := m.applyScript(script, dryRun)
 	if err != nil {
 		return 0, dryRunPath, err
 	}
@@ -229,7 +271,7 @@ func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	st, err := m.load()
+	st, h, err := m.loadForMutation()
 	if err != nil {
 		return 0, "", err
 	}
@@ -244,11 +286,10 @@ func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP 
 		}
 	}
 
-	now := time.Now()
 	if id == 0 {
 		id = nftx.NextID(st)
 	}
-	st.Assignments = append(st.Assignments, model.Assignment{
+	a := model.Assignment{
 		ID:         id,
 		Type:       model.TypePort,
 		PublicIP:   publicIP,
@@ -257,23 +298,24 @@ func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP 
 		LocalPort:  localPort,
 		Proto:      proto,
 		UserID:     userID,
-		CreatedAt:  now,
-	})
+		CreatedAt:  time.Now(),
+	}
 
-	// aclID is minted after the assignment above is appended, so NextID
-	// sees `id` as the current max and returns id+1 — no collision.
-	aclID := nftx.NextID(st)
-	st.ACL = append(st.ACL, model.ACLEntry{
-		ID:          aclID,
-		PublicIP:    publicIP,
-		SourceIP:    "",
-		Port:        publicPort,
-		Action:      model.ACLWhitelist,
-		AutoCreated: true,
-		CreatedAt:   now,
-	})
+	// The brief's auto-created whitelist ACL entry for this port is
+	// intentionally not created here: Render's whitelist rendering has
+	// always explicitly excluded AutoCreated entries (already covered by
+	// the port's own accept rule, see acceptRuleText), and LoadState only
+	// ever reconstructs ACL entries from a commented rule — since no rule
+	// carries one for this entry, it was never persisted or observable
+	// past the single call that created it. Dead weight kept out of this
+	// rewrite; unrelated to the incremental-vs-flush change itself.
 
-	dryRunPath, err := m.save(st, dryRun)
+	script, err := nftx.AssignScript(a, len(existing) == 0, h)
+	if err != nil {
+		return 0, "", newErr(ErrInternal, "render assign script: %v", err)
+	}
+
+	dryRunPath, err := m.applyScript(script, dryRun)
 	if err != nil {
 		return 0, dryRunPath, err
 	}
@@ -292,7 +334,7 @@ func (m *Manager) Deassign(id int32, dryRun bool) (cascaded bool, dryRunPath str
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	st, err := m.load()
+	st, h, err := m.loadForMutation()
 	if err != nil {
 		return false, "", err
 	}
@@ -308,61 +350,54 @@ func (m *Manager) Deassign(id int32, dryRun bool) (cascaded bool, dryRunPath str
 		return false, "", newErr(ErrNotFound, "assignment %d not found", id)
 	}
 	a := st.Assignments[idx]
-	st.Assignments = append(st.Assignments[:idx], st.Assignments[idx+1:]...)
+
+	// aclHandles collects every ACL rule handle that needs deleting
+	// alongside this assignment — the exact same set removeACLByIP/
+	// removeACLByIPAndPort used to strip from the in-memory array before
+	// a full re-render.
+	var aclHandles []uint64
 
 	switch a.Type {
 	case model.TypeHostBlock, model.TypeHostPassthru:
-		st.ACL = removeACLByIP(st.ACL, a.PublicIP)
-		st.Settings = removeSettingsByIP(st.Settings, a.PublicIP)
 		cascaded = true
+		for _, e := range aclByIP(st.ACL, a.PublicIP) {
+			aclHandles = append(aclHandles, h.ByACLEntry[e.ID]...)
+		}
 
 	case model.TypePort:
-		st.ACL = removeACLByIPAndPort(st.ACL, a.PublicIP, a.PublicPort)
-		if len(assignmentsByIP(st.Assignments, a.PublicIP)) == 0 {
-			st.ACL = removeACLByIP(st.ACL, a.PublicIP)
-			st.Settings = removeSettingsByIP(st.Settings, a.PublicIP)
+		remaining := 0
+		for _, other := range st.Assignments {
+			if other.ID != id && other.PublicIP == a.PublicIP {
+				remaining++
+			}
+		}
+		if remaining == 0 {
 			cascaded = true
+			for _, e := range aclByIP(st.ACL, a.PublicIP) {
+				aclHandles = append(aclHandles, h.ByACLEntry[e.ID]...)
+			}
+		} else {
+			// Partial cascade: only this assignment's own port-scoped ACL
+			// entries go away; entries for the IP as a whole, or other
+			// ports on it, survive.
+			for _, e := range st.ACL {
+				if e.PublicIP == a.PublicIP && e.Port == a.PublicPort {
+					aclHandles = append(aclHandles, h.ByACLEntry[e.ID]...)
+				}
+			}
 		}
 
 	default:
 		return false, "", newErr(ErrInternal, "unknown assignment type %q", a.Type)
 	}
 
-	dryRunPath, err = m.save(st, dryRun)
+	script := nftx.DeassignScript(a, cascaded, aclHandles, h)
+
+	dryRunPath, err = m.applyScript(script, dryRun)
 	if err != nil {
 		return false, dryRunPath, err
 	}
 	return cascaded, dryRunPath, nil
-}
-
-func removeACLByIP(all []model.ACLEntry, publicIP string) []model.ACLEntry {
-	out := all[:0]
-	for _, e := range all {
-		if e.PublicIP != publicIP {
-			out = append(out, e)
-		}
-	}
-	return out
-}
-
-func removeACLByIPAndPort(all []model.ACLEntry, publicIP string, port int) []model.ACLEntry {
-	out := all[:0]
-	for _, e := range all {
-		if !(e.PublicIP == publicIP && e.Port == port) {
-			out = append(out, e)
-		}
-	}
-	return out
-}
-
-func removeSettingsByIP(all []model.IPSettings, publicIP string) []model.IPSettings {
-	out := all[:0]
-	for _, s := range all {
-		if s.PublicIP != publicIP {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 // --- Firewall policy ---
@@ -395,7 +430,7 @@ func (m *Manager) whitelist(id int32, publicIP, sourceIP string, port int, force
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	st, err := m.load()
+	st, h, err := m.loadForMutation()
 	if err != nil {
 		return 0, "", err
 	}
@@ -411,16 +446,18 @@ func (m *Manager) whitelist(id int32, publicIP, sourceIP string, port int, force
 	if id == 0 {
 		id = nftx.NextID(st)
 	}
-	st.ACL = append(st.ACL, model.ACLEntry{
+	e := model.ACLEntry{
 		ID:        id,
 		PublicIP:  publicIP,
 		SourceIP:  sourceIP,
 		Port:      port,
 		Action:    model.ACLWhitelist,
 		CreatedAt: time.Now(),
-	})
+	}
 
-	dryRunPath, err := m.save(st, dryRun)
+	script := nftx.WhitelistScript(publicIP, e, h)
+
+	dryRunPath, err := m.applyScript(script, dryRun)
 	if err != nil {
 		return 0, dryRunPath, err
 	}
@@ -455,7 +492,7 @@ func (m *Manager) blacklist(id int32, publicIP, sourceIP string, port int, force
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	st, err := m.load()
+	st, h, err := m.loadForMutation()
 	if err != nil {
 		return 0, "", err
 	}
@@ -477,16 +514,19 @@ func (m *Manager) blacklist(id int32, publicIP, sourceIP string, port int, force
 	if id == 0 {
 		id = nftx.NextID(st)
 	}
-	st.ACL = append(st.ACL, model.ACLEntry{
+	e := model.ACLEntry{
 		ID:        id,
 		PublicIP:  publicIP,
 		SourceIP:  sourceIP,
 		Port:      port,
 		Action:    model.ACLBlacklist,
 		CreatedAt: time.Now(),
-	})
+	}
 
-	dryRunPath, err := m.save(st, dryRun)
+	loggingOn := settingsForIP(st.Settings, publicIP).LoggingOn
+	script := nftx.BlacklistScript(publicIP, e, loggingOn, h)
+
+	dryRunPath, err := m.applyScript(script, dryRun)
 	if err != nil {
 		return 0, dryRunPath, err
 	}
@@ -584,7 +624,7 @@ func (m *Manager) SetRateLimit(publicIP string, ratePerSecond, burst int, dryRun
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	st, err := m.load()
+	st, h, err := m.loadForMutation()
 	if err != nil {
 		return "", err
 	}
@@ -592,12 +632,10 @@ func (m *Manager) SetRateLimit(publicIP string, ratePerSecond, burst int, dryRun
 		return "", newErr(ErrNotFound, "public IP %s is not managed", publicIP)
 	}
 
-	st.Settings = upsertSettings(st.Settings, publicIP, func(s *model.IPSettings) {
-		s.RateLimitPPS = ratePerSecond
-		s.RateBurst = burst
-	})
+	loggingOn := settingsForIP(st.Settings, publicIP).LoggingOn
+	script := nftx.RateLimitScript(publicIP, ratePerSecond, burst, loggingOn, h)
 
-	return m.save(st, dryRun)
+	return m.applyScript(script, dryRun)
 }
 
 func (m *Manager) EnableLogging(publicIP string, enabled bool, dryRun bool) (string, error) {
@@ -608,7 +646,7 @@ func (m *Manager) EnableLogging(publicIP string, enabled bool, dryRun bool) (str
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	st, err := m.load()
+	st, h, err := m.loadForMutation()
 	if err != nil {
 		return "", err
 	}
@@ -616,21 +654,15 @@ func (m *Manager) EnableLogging(publicIP string, enabled bool, dryRun bool) (str
 		return "", newErr(ErrNotFound, "public IP %s is not managed", publicIP)
 	}
 
-	st.Settings = upsertSettings(st.Settings, publicIP, func(s *model.IPSettings) {
-		s.LoggingOn = enabled
-	})
-
-	return m.save(st, dryRun)
-}
-
-func upsertSettings(all []model.IPSettings, publicIP string, mutate func(*model.IPSettings)) []model.IPSettings {
-	for i := range all {
-		if all[i].PublicIP == publicIP {
-			mutate(&all[i])
-			return all
+	settings := settingsForIP(st.Settings, publicIP)
+	var blacklistEntries []model.ACLEntry
+	for _, e := range aclByIP(st.ACL, publicIP) {
+		if e.Action == model.ACLBlacklist {
+			blacklistEntries = append(blacklistEntries, e)
 		}
 	}
-	s := model.IPSettings{PublicIP: publicIP}
-	mutate(&s)
-	return append(all, s)
+
+	script := nftx.LoggingScript(publicIP, enabled, settings.RateLimitPPS, settings.RateBurst, blacklistEntries, h)
+
+	return m.applyScript(script, dryRun)
 }

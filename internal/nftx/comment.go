@@ -78,6 +78,46 @@ func decodeAssignmentComment(c string) (id int32, ts time.Time, typ model.Assign
 	return int32(idVal), ts, typ, proto, userID, true
 }
 
+// Tags for rule kinds that don't need the richer dnat/ACL encodings above —
+// SNAT/egress/rate-limit/accept rules only ever need to carry back one id
+// (or, for rate-limit, one IP — it's per-public-IP, not per-assignment) to
+// their owning assignment, purely so LoadHandles can find their handle by
+// decoding the rule's own comment instead of matching on its match
+// expressions. The fixed catchallComment marks the one always-last
+// "ip daddr @managed_ips drop" rule.
+const (
+	tagSNAT      = "snat"
+	tagEgress    = "eg"
+	tagRateLimit = "rl"
+	tagAccept    = "acc"
+
+	catchallComment = "catchall"
+)
+
+func encodeTaggedComment(prefix string, id int32) string {
+	return fmt.Sprintf("%s;id=%d", prefix, id)
+}
+
+func decodeTaggedComment(prefix, c string) (id int32, ok bool) {
+	rest, ok := strings.CutPrefix(c, prefix+";id=")
+	if !ok {
+		return 0, false
+	}
+	idVal, err := strconv.ParseInt(rest, 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	return int32(idVal), true
+}
+
+func encodeIPTaggedComment(prefix, ip string) string {
+	return fmt.Sprintf("%s;ip=%s", prefix, ip)
+}
+
+func decodeIPTaggedComment(prefix, c string) (ip string, ok bool) {
+	return strings.CutPrefix(c, prefix+";ip=")
+}
+
 func encodeACLComment(id int32, ts time.Time, action model.ACLAction, autoCreated bool) string {
 	ax := "wl"
 	if action == model.ACLBlacklist {

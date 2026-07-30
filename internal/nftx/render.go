@@ -182,17 +182,11 @@ func Render(st State) (string, error) {
 		b.WriteString(fmt.Sprintf("\t\t# --- %s ---\n", ip))
 
 		// 0. per-IP counter (non-terminating: counts all traffic, continues to next rule)
-		b.WriteString(fmt.Sprintf("\t\tip daddr %s counter comment \"cnt;ip=%s\"\n", ip, ip))
+		b.WriteString("\t\t" + ingressCounterRuleText(ip) + "\n")
 
 		// 1. rate-limit drop
 		if settings.RateLimitPPS > 0 {
-			line := fmt.Sprintf("ip daddr %s limit rate over %d/second burst %d packets",
-				ip, settings.RateLimitPPS, settings.RateBurst)
-			if settings.LoggingOn {
-				line += fmt.Sprintf(" log prefix \"purwabaya:%s: \"", ip)
-			}
-			line += " drop"
-			b.WriteString("\t\t" + line + "\n")
+			b.WriteString("\t\t" + rateLimitRuleText(ip, settings.RateLimitPPS, settings.RateBurst, settings.LoggingOn) + "\n")
 		}
 
 		// 2. blacklist entries (drop)
@@ -200,24 +194,14 @@ func Render(st State) (string, error) {
 			if e.Action != model.ACLBlacklist {
 				continue
 			}
-			comment := encodeACLComment(e.ID, e.CreatedAt, e.Action, e.AutoCreated)
-			for _, portMatch := range portMatches(e.Port) {
-				line := "ip daddr " + ip + matchSource(e.SourceIP) + portMatch
-				if settings.LoggingOn {
-					line += fmt.Sprintf(" log prefix \"purwabaya:%s: \"", ip)
-				}
-				line += fmt.Sprintf(" drop comment %q", comment)
+			for _, line := range blacklistRuleTexts(ip, e, settings.LoggingOn) {
 				b.WriteString("\t\t" + line + "\n")
 			}
 		}
 
-		// 3. accept-all: host_passthru (whole IP) or per-port auto-whitelist
+		// 3. accept-all: host_passthru (whole IP) or per-port auto-whitelist.
 		for _, a := range assignments {
-			switch a.Type {
-			case model.TypeHostPassthru:
-				b.WriteString("\t\tip daddr " + ip + " accept\n")
-			case model.TypePort:
-				line := "ip daddr " + ip + protoMatch(a.Proto, a.PublicPort) + " accept"
+			if line := acceptRuleText(ip, a); line != "" {
 				b.WriteString("\t\t" + line + "\n")
 			}
 		}
@@ -228,15 +212,16 @@ func Render(st State) (string, error) {
 			if e.Action != model.ACLWhitelist || e.AutoCreated {
 				continue
 			}
-			comment := encodeACLComment(e.ID, e.CreatedAt, e.Action, e.AutoCreated)
-			for _, portMatch := range portMatches(e.Port) {
-				line := fmt.Sprintf("ip daddr %s%s%s accept comment %q", ip, matchSource(e.SourceIP), portMatch, comment)
+			for _, line := range whitelistRuleTexts(ip, e) {
 				b.WriteString("\t\t" + line + "\n")
 			}
 		}
 	}
 
-	b.WriteString("\n\t\tip daddr @" + ManagedSet + " drop\n")
+	// Fixed catchallComment marks this rule so LoadHandles can find its
+	// handle directly — the anchor every fresh IP's first rule (and any
+	// rule for an IP with nothing else yet) is inserted before.
+	b.WriteString("\n\t\t" + catchallRuleText() + "\n")
 	b.WriteString("\t}\n\n")
 
 	// Egress billing: one rule per assignment, matching the same pre-SNAT
@@ -259,6 +244,68 @@ func Render(st State) (string, error) {
 	b.WriteString("}\n")
 
 	return b.String(), nil
+}
+
+// ingressCounterRuleText, catchallRuleText, rateLimitRuleText,
+// blacklistRuleTexts, acceptRuleText and whitelistRuleTexts are the shared
+// rule-text builders for the `inbound` chain's rule kinds — used by both
+// Render (the kept-but-unused-by-default full-rebuild path) and
+// incremental.go's targeted add/insert scripts, so the two paths always
+// produce byte-for-byte identical, LoadHandles-parseable rule text
+// regardless of which one wrote a given rule.
+
+func ingressCounterRuleText(ip string) string {
+	return fmt.Sprintf("ip daddr %s counter comment %q", ip, fmt.Sprintf("cnt;ip=%s", ip))
+}
+
+func catchallRuleText() string {
+	return fmt.Sprintf("ip daddr @%s drop comment %q", ManagedSet, catchallComment)
+}
+
+func rateLimitRuleText(ip string, pps, burst int, loggingOn bool) string {
+	line := fmt.Sprintf("ip daddr %s limit rate over %d/second burst %d packets", ip, pps, burst)
+	if loggingOn {
+		line += fmt.Sprintf(" log prefix \"purwabaya:%s: \"", ip)
+	}
+	line += fmt.Sprintf(" drop comment %q", encodeIPTaggedComment(tagRateLimit, ip))
+	return line
+}
+
+func blacklistRuleTexts(ip string, e model.ACLEntry, loggingOn bool) []string {
+	comment := encodeACLComment(e.ID, e.CreatedAt, e.Action, e.AutoCreated)
+	var out []string
+	for _, portMatch := range portMatches(e.Port) {
+		line := "ip daddr " + ip + matchSource(e.SourceIP) + portMatch
+		if loggingOn {
+			line += fmt.Sprintf(" log prefix \"purwabaya:%s: \"", ip)
+		}
+		line += fmt.Sprintf(" drop comment %q", comment)
+		out = append(out, line)
+	}
+	return out
+}
+
+func whitelistRuleTexts(ip string, e model.ACLEntry) []string {
+	comment := encodeACLComment(e.ID, e.CreatedAt, e.Action, e.AutoCreated)
+	var out []string
+	for _, portMatch := range portMatches(e.Port) {
+		out = append(out, fmt.Sprintf("ip daddr %s%s%s accept comment %q", ip, matchSource(e.SourceIP), portMatch, comment))
+	}
+	return out
+}
+
+// acceptRuleText returns "" for host_block (no accept-all/port-accept rule
+// exists for that type).
+func acceptRuleText(ip string, a model.Assignment) string {
+	comment := encodeTaggedComment(tagAccept, a.ID)
+	switch a.Type {
+	case model.TypeHostPassthru:
+		return fmt.Sprintf("ip daddr %s accept comment %q", ip, comment)
+	case model.TypePort:
+		return fmt.Sprintf("ip daddr %s%s accept comment %q", ip, protoMatch(a.Proto, a.PublicPort), comment)
+	default:
+		return ""
+	}
 }
 
 func matchSource(sourceIP string) string {
@@ -321,19 +368,24 @@ func dnatRule(a model.Assignment) (string, error) {
 	}
 }
 
+// snatRule renders the SNAT rule mirroring dnatRule for one assignment. It
+// carries a minimal tagSNAT comment (id only, unlike dnatRule's richer
+// encoding) purely so LoadHandles can find this specific rule's handle by
+// decoding its own comment instead of matching on its match expressions.
 func snatRule(a model.Assignment) (string, error) {
+	comment := encodeTaggedComment(tagSNAT, a.ID)
 	switch a.Type {
 	case model.TypeHostBlock, model.TypeHostPassthru:
-		return fmt.Sprintf("ip saddr %s snat to %s", a.LocalIP, a.PublicIP), nil
+		return fmt.Sprintf("ip saddr %s snat to %s comment %q", a.LocalIP, a.PublicIP, comment), nil
 	case model.TypePort:
 		switch a.Proto {
 		case "tcp", "udp":
-			return fmt.Sprintf("ip saddr %s %s sport %d snat to %s",
-				a.LocalIP, a.Proto, a.LocalPort, a.PublicIP), nil
+			return fmt.Sprintf("ip saddr %s %s sport %d snat to %s comment %q",
+				a.LocalIP, a.Proto, a.LocalPort, a.PublicIP, comment), nil
 		case "icmp":
-			return fmt.Sprintf("ip saddr %s ip protocol icmp snat to %s", a.LocalIP, a.PublicIP), nil
+			return fmt.Sprintf("ip saddr %s ip protocol icmp snat to %s comment %q", a.LocalIP, a.PublicIP, comment), nil
 		case "any":
-			return fmt.Sprintf("ip saddr %s snat to %s", a.LocalIP, a.PublicIP), nil
+			return fmt.Sprintf("ip saddr %s snat to %s comment %q", a.LocalIP, a.PublicIP, comment), nil
 		default:
 			return "", fmt.Errorf("nftx: unknown proto %q", a.Proto)
 		}
@@ -349,18 +401,19 @@ func snatRule(a model.Assignment) (string, error) {
 // egress traffic.
 func egressCounterRule(a model.Assignment) (string, error) {
 	counterName := fmt.Sprintf("%s%d", EgressCounterPrefix, a.ID)
+	comment := encodeTaggedComment(tagEgress, a.ID)
 	switch a.Type {
 	case model.TypeHostBlock, model.TypeHostPassthru:
-		return fmt.Sprintf("ip saddr %s counter name %q", a.LocalIP, counterName), nil
+		return fmt.Sprintf("ip saddr %s counter name %q comment %q", a.LocalIP, counterName, comment), nil
 	case model.TypePort:
 		switch a.Proto {
 		case "tcp", "udp":
-			return fmt.Sprintf("ip saddr %s %s sport %d counter name %q",
-				a.LocalIP, a.Proto, a.LocalPort, counterName), nil
+			return fmt.Sprintf("ip saddr %s %s sport %d counter name %q comment %q",
+				a.LocalIP, a.Proto, a.LocalPort, counterName, comment), nil
 		case "icmp":
-			return fmt.Sprintf("ip saddr %s ip protocol icmp counter name %q", a.LocalIP, counterName), nil
+			return fmt.Sprintf("ip saddr %s ip protocol icmp counter name %q comment %q", a.LocalIP, counterName, comment), nil
 		case "any":
-			return fmt.Sprintf("ip saddr %s counter name %q", a.LocalIP, counterName), nil
+			return fmt.Sprintf("ip saddr %s counter name %q comment %q", a.LocalIP, counterName, comment), nil
 		default:
 			return "", fmt.Errorf("nftx: unknown proto %q", a.Proto)
 		}
