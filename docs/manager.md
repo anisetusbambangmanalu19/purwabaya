@@ -57,6 +57,9 @@ func (m *Manager) AssignPortWithID(id int32, publicIP string, publicPort int, lo
     AssignPortWithID applies a mutation with a caller-supplied ID; see
     AssignHostBlockWithID.
 
+func (m *Manager) BackupDir() string
+    BackupDir returns the directory Backup snapshots are written to.
+
 func (m *Manager) Blacklist(publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error)
 
 func (m *Manager) BlacklistWithID(id int32, publicIP, sourceIP string, port int, force bool, dryRun bool) (int32, string, error)

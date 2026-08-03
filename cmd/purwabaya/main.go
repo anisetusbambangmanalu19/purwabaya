@@ -25,6 +25,7 @@ import (
 	"equnix.asia/purwabaya/internal/counter"
 	"equnix.asia/purwabaya/internal/httpapi"
 	"equnix.asia/purwabaya/internal/manager"
+	"equnix.asia/purwabaya/internal/nftx"
 	"equnix.asia/purwabaya/internal/replication"
 )
 
@@ -428,6 +429,17 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 		if err != http.ErrServerClosed {
 			return err
 		}
+	}
+
+	// Snapshot the live ruleset on the way out, same as every mutating
+	// apply already does before it touches the kernel — this one is
+	// purely a safety net for whatever's live at shutdown, nftables
+	// itself is untouched by any of this (rules stay loaded in the
+	// kernel regardless of this process exiting).
+	if path, err := nftx.Backup(m.BackupDir()); err != nil {
+		logger.Printf("shutdown backup failed: %v", err)
+	} else {
+		logger.Printf("shutdown backup written to %s", path)
 	}
 
 	// Graceful shutdown with timeout

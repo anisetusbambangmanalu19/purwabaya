@@ -38,6 +38,11 @@ func (m *Manager) SetBackupDir(dir string) {
 	m.backupDir = dir
 }
 
+// BackupDir returns the directory Backup snapshots are written to.
+func (m *Manager) BackupDir() string {
+	return m.backupDir
+}
+
 func (m *Manager) load() (nftx.State, error) {
 	st, err := nftx.LoadState()
 	if err != nil {

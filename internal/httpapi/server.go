@@ -38,7 +38,27 @@ func New(mgr *manager.Manager, repl replication.Replicator, logger *log.Logger, 
 	if logger == nil {
 		logger = log.New(os.Stderr, "", log.LstdFlags)
 	}
-	return &Server{mgr: mgr, repl: repl, logger: logger, mapping: billing.NewRuleMapping(), billing: billingCounter}
+	s := &Server{mgr: mgr, repl: repl, logger: logger, mapping: billing.NewRuleMapping(), billing: billingCounter}
+	s.rebuildMapping()
+	return s
+}
+
+// rebuildMapping repopulates the sequence -> rule handle mapping from live
+// nftables state on startup. The mapping is in-memory only, so without
+// this a restarted serve would 404 any deassign for an assignment created
+// before the restart, even though the assignment itself is still live in
+// the kernel ruleset — the mapping just forgot about it. A load failure
+// here (e.g. nft not ready yet) is logged, not fatal, same as the billing
+// checkpoint restore.
+func (s *Server) rebuildMapping() {
+	st, err := nftx.LoadState()
+	if err != nil {
+		s.logger.Printf("rebuild rule mapping: load state: %v", err)
+		return
+	}
+	for _, a := range st.Assignments {
+		s.storeRuleMapping(a.ID, a.UserID)
+	}
 }
 
 // storeRuleMapping records the sequence -> rule handle mapping for a just

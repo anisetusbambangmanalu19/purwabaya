@@ -113,7 +113,11 @@ sudo ./purwabaya serve --log-file /var/log/purwabaya/audit.log ...
 **Backups.** Every real (non-dry-run) apply snapshots the exact live
 `purwabaya_nat`/`purwabaya_filter` state (`nft list table`, not our own re-render)
 to a timestamped file **before** making any change. If the snapshot fails,
-the apply is refused rather than proceeding unbacked-up. Default location
+the apply is refused rather than proceeding unbacked-up. `serve` also takes
+one final snapshot on shutdown (SIGINT/SIGTERM) as a safety net for
+whatever's live at that point — this doesn't touch the ruleset itself, which
+stays loaded in the kernel regardless of `serve` exiting; only a reboot
+clears it (see "Known v1 limitations"). Default location
 is `/var/backups/purwabaya`; override with `--backup-dir path` (or
 `$PURWABAYA_BACKUP_DIR`). Restore any snapshot directly with `nft -f`:
 
