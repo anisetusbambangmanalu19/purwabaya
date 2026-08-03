@@ -119,20 +119,13 @@ apply is refused. Preserve this ordering when touching `manager.go`'s `save()`.
 - `X-Session-Id` is presence-only audit metadata, not authentication — the API
   must only ever be reachable from a private network segment. Don't add
   identity verification here; that belongs in a layer in front of this API.
-- By default, a public IP is never assigned as an interface alias by
-  purwabaya logic (BR-08) — routing the block to the gateway's interface is
-  normally the upstream router's job (proxy ARP or equivalent), out of
-  scope. This is opt-in, not absolute: pass `--wan-iface <name>` (or
-  `auto`, or `$PURWABAYA_WAN_IFACE`) to have assign/deassign also run `ip
-  addr add`/`del` on that interface via `internal/ipalias`, for
-  deployments where router-side proxy ARP isn't available or reliable.
-  Left unset (the default), behavior is unchanged: purwabaya never touches
-  interfaces. (The Docker e2e test's gateway IP is aliased via ipvlan only
-  because that's how ipvlan attaches an address at all, not because
-  purwabaya did it — see the "Docker end-to-end test" section of
-  README.md for why proxy ARP without any aliasing doesn't work inside
-  this container sandbox, and why that's a sandbox limitation, not
-  purwabaya's.)
+- A public IP must never be assigned as an interface alias by purwabaya logic
+  (BR-08) — routing the block to the gateway's interface is the upstream
+  router's job, out of scope. (The Docker e2e test's gateway IP is aliased via
+  ipvlan only because that's how ipvlan attaches an address at all, not
+  because purwabaya did it — see the "Docker end-to-end test" section of
+  README.md for why proxy ARP without any aliasing doesn't work inside this
+  container sandbox, and why that's a sandbox limitation, not purwabaya's.)
 
 ## Git
 

@@ -13,7 +13,6 @@ declare -A PACKAGES=(
   [cmd-purwabaya]="equnix.asia/purwabaya/cmd/purwabaya"
   [model]="equnix.asia/purwabaya/internal/model"
   [nftx]="equnix.asia/purwabaya/internal/nftx"
-  [ipalias]="equnix.asia/purwabaya/internal/ipalias"
   [manager]="equnix.asia/purwabaya/internal/manager"
   [counter]="equnix.asia/purwabaya/internal/counter"
   [httpapi]="equnix.asia/purwabaya/internal/httpapi"

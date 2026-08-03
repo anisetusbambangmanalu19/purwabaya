@@ -122,29 +122,6 @@ ls /var/backups/purwabaya/
 sudo nft -f /var/backups/purwabaya/purwabaya-backup-20260719T021518.820404742Z.conf   # roll back
 ```
 
-**Interface aliasing (opt-in, BR-08 override).** By default purwabaya never
-touches interfaces — a public IP's reachability is the upstream router's
-job (proxy ARP or an equivalent route, see BR-08 in CLAUDE.md). Pass
-`--wan-iface name` (or `$PURWABAYA_WAN_IFACE`) to also run `ip addr
-add`/`del <public-ip>/32 dev name` on assign/deassign, for deployments
-where router-side proxy ARP isn't available. Use `--wan-iface auto` to
-resolve the interface automatically — purwabaya asks the kernel which
-device it would use to reach the internet (`ip route get`), so you don't
-need to already know the device name:
-
-```sh
-sudo ./purwabaya assign-host-block --public-ip 203.0.113.10 --local-ip 10.0.0.5 --wan-iface eth0
-ip addr show eth0
-# inet 203.0.113.10/32 scope global eth0
-
-sudo ./purwabaya serve --wan-iface auto ...
-```
-
-Aliasing only happens once per public IP (its first assignment / its last
-deassignment), not per port assignment, and never during `--dry-run`. Both
-add and remove are idempotent — assigning/deassigning twice, or restarting
-purwabaya, won't fail just because the address is already present/absent.
-
 ## HTTP API
 
 ```sh
@@ -383,14 +360,10 @@ user for consistency, though they're only ever reachable via the
 gateway's port-forwards, never directly.
 
 **Why not just assign a second public IP without touching interface
-config at all?** By default purwabaya doesn't (BR-08) — a real
+config at all?** purwabaya deliberately never does (BR-08) — a real
 deployment relies on the upstream router already routing the block to
-the gateway's one interface before purwabaya's rules ever see the packet,
-typically via proxy ARP on the router side, not an alias on the gateway.
-purwabaya can optionally alias the IP itself instead (`--wan-iface`, see
-CLAUDE.md), for deployments where router-side proxy ARP isn't available —
-but this demo doesn't use that flag, to exercise the plain BR-08 path.
-Reproducing delivery *without* an alias inside this demo would need proxy
+the gateway's one interface before purwabaya's rules ever see the packet.
+Reproducing that *without* an alias inside this demo would need proxy
 ARP, which turns out not to work in either Docker networking mode
 available here: Docker's bridge driver locks the per-interface
 `proxy_arp` sysctl unless set through a driver-specific mechanism that
@@ -401,5 +374,4 @@ confirmed by hand, not assumed. This isn't a real limitation outside a
 nested container sandbox — on the bare-metal/VM box purwabaya actually
 targets, proxy ARP works normally, same as any real NAT gateway software.
 This demo therefore only exercises the gateway's own aliased IP
-(`192.168.1.240`), which is attached by ipvlan/the demo setup, not by
-purwabaya.
+(`192.168.1.240`).

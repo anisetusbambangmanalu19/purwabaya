@@ -41,13 +41,6 @@ func Apply(script string) error
     as a single atomic transaction: either the whole script applies, or none of
     it does. Requires CAP_NET_ADMIN (root).
 
-func AssignScript(a model.Assignment, isFirstOnIP bool, h Handles) (string, error)
-    AssignScript builds the incremental add-script for one new assignment.
-    isFirstOnIP is true when a.PublicIP has no other assignment yet — a fresh IP
-    needs its own ingress-counter rule + managed_ips element; a port assignment
-    sharing an already-assigned IP needs neither (its first assignment already
-    added them).
-
 func Backup(dir string) (path string, err error)
     Backup snapshots the current live state of both purwabaya tables — the
     verbatim `nft list table` output, not our own re-render — to a timestamped
@@ -57,34 +50,11 @@ func Backup(dir string) (path string, err error)
     so far), it still writes an (empty) marker file rather than erroring,
     so callers can rely on Backup always succeeding when dir is writable.
 
-func BlacklistScript(ip string, e model.ACLEntry, loggingOn bool, h Handles) string
-    BlacklistScript builds the incremental add-script for one new blacklist
-    ACL entry (1 rule, or 2 for a port-scoped entry — tcp+udp, same as Render's
-    blacklistRuleTexts).
-
-func Bootstrap() error
-    Bootstrap creates the tables/chains/set skeleton and the one-time catchall
-    drop rule if they don't exist yet. Idempotent — safe to call on every
-    `serve` startup and defensively before every CLI one-shot mutating command:
-    the skeleton statements below are themselves idempotent (nft's `add
-    table`/`add chain`/`add set` are create-if- missing), but the catchall rule
-    itself must never be added twice (it'd leave two catchalls, and anything
-    added after the first one would never be reachable), so this checks for its
-    existing handle first via LoadHandles and no-ops if the ruleset is already
-    set up.
-
 func CheckSyntax(path string) error
     CheckSyntax validates an nft(8) script with `nft -c -f` (check mode):
     parses and resolves it against the live ruleset but never applies anything.
     Used by WriteDryRun so a bad dry-run preview is flagged immediately rather
     than only discovered on a later real Apply.
-
-func DeassignScript(a model.Assignment, cascaded bool, aclHandles []uint64, h Handles) string
-    DeassignScript builds the incremental delete-script for removing one
-    assignment. cascaded is true when this was the last assignment on its public
-    IP (Manager's existing cascade rule) — in that case the shared per-IP rules
-    (ingress counter, rate-limit if any) and every ACL rule handle passed in
-    aclHandles are torn down too, and the IP is removed from managed_ips.
 
 func DeleteTables() error
     DeleteTables removes both purwabaya tables entirely (used for a clean
@@ -115,16 +85,6 @@ func LoadEgressCounters() (map[int32]IPCounter, error)
     flushes the chain), these are named counter objects that survive a full
     re-render — see egressCounterRule.
 
-func LoggingScript(ip string, enabled bool, rateLimitPPS, rateLimitBurst int, blacklistEntries []model.ACLEntry, h Handles) string
-    LoggingScript builds the incremental script for toggling an IP's logging
-    flag. The log clause is embedded directly in the rate-limit rule and every
-    blacklist rule for that IP (see rateLimitRuleText/ blacklistRuleTexts),
-    so toggling it means delete-old+add-new for each of those — still a
-    handful of rules bounded by that IP's own ACL count, not a full rewrite.
-    rateLimitPPS/rateLimitBurst and blacklistEntries must be the caller's
-    already-loaded current settings/ACL for ip (zero pps means no rate-limit
-    rule exists, matching ipH.RateLimit == 0).
-
 func NextID(st State) int32
     NextID returns the next auto-increment ID for a State: one past the highest
     ID currently present across Assignments and ACL entries (shared sequence,
@@ -136,83 +96,31 @@ func NextID(st State) int32
     date-based) so this same value can double as the billing sequence used to
     key RuleMapping.bySeq (dev plan §2.3) for mapping to a rule handle.
 
-func RateLimitScript(ip string, pps, burst int, loggingOn bool, h Handles) string
-    RateLimitScript builds the incremental script for setting/changing an IP's
-    rate-limit rule: delete the existing one if any (nft has no "edit rule in
-    place" primitive) and insert the new one at the anchor a fresh rate-limit
-    rule would use.
-
 func Render(st State) (string, error)
     Render builds the full nft(8) script for both tables. It re-validates every
     field that ends up embedded in the script text (IPs, ports, proto) even
     though callers should already have validated them — this is the last line of
     defense against script injection before the text is fed to `nft -f` as root.
 
-func WhitelistScript(ip string, e model.ACLEntry, h Handles) string
-    WhitelistScript builds the incremental add-script for one new (non-auto)
-    whitelist ACL entry — always anchored at the very end of that IP's block,
-    right before the global catchall, matching Render's ordering.
-
 func WriteDryRun(script string) (path string, err error)
-    WriteDryRun writes a proposed script to a temporary .conf file for manual
+    WriteDryRun writes a rendered script to a temporary .conf file for manual
     review instead of applying it, and validates it with `nft -c -f` (check mode
     — never touches the live ruleset) so a syntax problem surfaces immediately
-    rather than silently at the next real Apply. Since mutations are now small,
-    targeted add/insert/delete scripts rather than a full-table rebuild (see
-    incremental.go), the preview is just that script itself with a short header
-    — there's no full ruleset to diff against anymore. The file is always
-    written and its path always returned, even when the syntax check fails,
-    so the operator has something to open.
+    rather than silently at the next real Apply. The file opens with a unified
+    diff (as `#` comments) against the *current* live ruleset, so the operator
+    sees exactly what would change before deciding to re-run the same command
+    without --dry-run. The file is always written and its path always returned,
+    even when the syntax check or diff computation fails, so the operator has
+    something to open.
 
 
 TYPES
-
-type AssignmentHandles struct {
-	DNAT, SNAT, Accept, Egress uint64
-}
-    AssignmentHandles carries the current nft rule handles for the small family
-    of rules that belong to one assignment. A zero value means that particular
-    rule doesn't exist for this assignment (e.g. Accept is 0 for host_block,
-    which has no accept-all/port-accept rule).
-
-type Handles struct {
-	Catchall     uint64
-	ByAssignment map[int32]AssignmentHandles
-	ByIP         map[string]IPHandles
-	ByACLEntry   map[int32][]uint64 // 1 handle (host-wide) or 2 (tcp+udp port-scoped)
-}
-    Handles is LoadHandles's full result: every handle Manager's incremental
-    mutation path needs, either to delete a rule outright or to anchor a new
-    rule's insertion position.
-
-func LoadHandles() (Handles, error)
-    LoadHandles reads the live ruleset (same `nft -j list table` calls LoadState
-    already makes) and additionally surfaces every rule handle the incremental
-    mutation path needs — the DNAT/ACL comments already carry enough to identify
-    their owner; SNAT/egress/rate-limit/accept rules carry the tagged comments
-    added alongside this (see comment.go), and the fixed catchallComment marks
-    the always-last "ip daddr @managed_ips drop" rule. Manager's mutation path
-    uses this instead of the older FindAssignmentHandle (still kept as-is for
-    billing's best-effort RuleMapping, unrelated to this change) — these handles
-    are load-bearing now, not just informational.
 
 type IPCounter struct {
 	Packets uint64
 	Bytes   uint64
 }
     IPCounter holds packet/byte counts for one public IP.
-
-type IPHandles struct {
-	IngressCounter uint64
-	RateLimit      uint64
-	FirstAccept    uint64 // earliest accept-all/port-accept rule for this IP
-	FirstWhitelist uint64 // earliest non-auto whitelist rule for this IP
-}
-    IPHandles carries handles for the rules that are shared by every assignment
-    on one public IP (ingress counter, rate-limit) plus the two anchors
-    used to keep newly-inserted rules in the correct relative order (see
-    incremental.go's insertion-anchor table). A zero value means "not present
-    yet".
 
 type State struct {
 	Assignments []model.Assignment

@@ -23,7 +23,6 @@ import (
 	"equnix.asia/purwabaya/internal/billing"
 	"equnix.asia/purwabaya/internal/counter"
 	"equnix.asia/purwabaya/internal/httpapi"
-	"equnix.asia/purwabaya/internal/ipalias"
 	"equnix.asia/purwabaya/internal/manager"
 	"equnix.asia/purwabaya/internal/replication"
 )
@@ -54,7 +53,6 @@ func main() {
 	cmd := os.Args[1]
 	logFile, args := extractFlag(os.Args[2:], "log-file", "PURWABAYA_LOG_FILE")
 	backupDir, args := extractFlag(args, "backup-dir", "PURWABAYA_BACKUP_DIR")
-	wanIface, args := extractFlag(args, "wan-iface", "PURWABAYA_WAN_IFACE")
 
 	logger, closer, err := auditlog.Open(logFile)
 	if err != nil {
@@ -66,23 +64,6 @@ func main() {
 	mgr := manager.New()
 	if backupDir != "" {
 		mgr.SetBackupDir(backupDir)
-	}
-	// wanIface opts into BR-08's override: purwabaya normally never
-	// touches interfaces, but when set it aliases each assigned public IP
-	// onto this device (see Manager.SetWANIface). "auto" resolves to
-	// whichever interface the kernel would use to reach the internet,
-	// resolved once here rather than on every assign/deassign.
-	switch wanIface {
-	case "":
-	case "auto":
-		iface, err := ipalias.DetectWANIface(ipalias.DefaultProbeIP)
-		if err != nil {
-			printErr(fmt.Errorf("--wan-iface=auto: %w", err))
-			os.Exit(1)
-		}
-		mgr.SetWANIface(iface)
-	default:
-		mgr.SetWANIface(wanIface)
 	}
 	start := time.Now()
 
@@ -141,12 +122,6 @@ audit log (every command/HTTP call, with session id and outcome — brief
 default /var/backups/purwabaya) is where every real (non-dry-run) apply
 snapshots the current live ruleset to before making any change. If the
 snapshot fails, the apply is refused rather than proceeding unbacked-up.
-
---wan-iface name|auto (usable with any command, or $PURWABAYA_WAN_IFACE;
-default unset — purwabaya never touches interfaces) makes assign/deassign
-also add/remove the public IP as a /32 alias on this interface (BR-08
-override, opt-in). "auto" resolves to whichever interface the kernel would
-use to reach the public internet, resolved once at startup.
 
 Commands (mutating ones take --dry-run: write & syntax-check the would-be
 nft(8) script to a temp .conf for review, without touching the live ruleset):
