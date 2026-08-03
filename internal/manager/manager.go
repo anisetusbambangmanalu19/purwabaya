@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"equnix.asia/purwabaya/internal/ipalias"
 	"equnix.asia/purwabaya/internal/model"
 	"equnix.asia/purwabaya/internal/nftx"
 )
@@ -23,6 +24,7 @@ import (
 type Manager struct {
 	mu        sync.Mutex
 	backupDir string
+	wanIface  string
 }
 
 func New() *Manager {
@@ -36,6 +38,16 @@ func New() *Manager {
 // config.
 func (m *Manager) SetBackupDir(dir string) {
 	m.backupDir = dir
+}
+
+// SetWANIface enables aliasing a public IP onto a local interface
+// (BR-08 override, opt-in): once set, assign/deassign will run
+// `ip addr add`/`del` on this interface alongside their nftables mutation.
+// Call this once during startup, before any concurrent use of the Manager
+// — wanIface is read without locking, same as backupDir. Leave unset (the
+// default) to keep today's behavior: purwabaya never touches interfaces.
+func (m *Manager) SetWANIface(iface string) {
+	m.wanIface = iface
 }
 
 func (m *Manager) load() (nftx.State, error) {
@@ -230,6 +242,11 @@ func (m *Manager) assignHost(id int32, publicIP, localIP string, userID int32, t
 	if err != nil {
 		return 0, dryRunPath, err
 	}
+	if m.wanIface != "" && !dryRun {
+		if err := ipalias.AddAlias(m.wanIface, publicIP); err != nil {
+			return 0, dryRunPath, newErr(ErrInternal, "assignment applied but interface alias failed: %v", err)
+		}
+	}
 	return id, dryRunPath, nil
 }
 
@@ -310,7 +327,8 @@ func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP 
 	// past the single call that created it. Dead weight kept out of this
 	// rewrite; unrelated to the incremental-vs-flush change itself.
 
-	script, err := nftx.AssignScript(a, len(existing) == 0, h)
+	isFirstOnIP := len(existing) == 0
+	script, err := nftx.AssignScript(a, isFirstOnIP, h)
 	if err != nil {
 		return 0, "", newErr(ErrInternal, "render assign script: %v", err)
 	}
@@ -318,6 +336,11 @@ func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP 
 	dryRunPath, err := m.applyScript(script, dryRun)
 	if err != nil {
 		return 0, dryRunPath, err
+	}
+	if isFirstOnIP && m.wanIface != "" && !dryRun {
+		if err := ipalias.AddAlias(m.wanIface, publicIP); err != nil {
+			return 0, dryRunPath, newErr(ErrInternal, "assignment applied but interface alias failed: %v", err)
+		}
 	}
 	return id, dryRunPath, nil
 }
@@ -396,6 +419,11 @@ func (m *Manager) Deassign(id int32, dryRun bool) (cascaded bool, dryRunPath str
 	dryRunPath, err = m.applyScript(script, dryRun)
 	if err != nil {
 		return false, dryRunPath, err
+	}
+	if cascaded && m.wanIface != "" && !dryRun {
+		if err := ipalias.DelAlias(m.wanIface, a.PublicIP); err != nil {
+			return cascaded, dryRunPath, newErr(ErrInternal, "deassignment applied but interface alias removal failed: %v", err)
+		}
 	}
 	return cascaded, dryRunPath, nil
 }

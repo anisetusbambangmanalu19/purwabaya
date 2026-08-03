@@ -29,9 +29,13 @@ sudo ./purwabaya serve --counter-interval 5s
 [purwabaya] purwabaya HTTP API listening on :8080 (replication mode=eventual, peers=[])
 ```
 
+> Interface aliasing (`--wan-iface`) is off by default — Tests 1-16 below
+> assume it's **not** set, so assign/deassign only touch nftables, same as
+> today. See Test 17 for `--wan-iface` specifically.
+
 ### Get session ID (required for all requests)
 ```bash
-curl -X POST http://localhost:8080/api/v1/session
+curl -X POST http://192.168.8.90:8080/api/v1/session
 ```
 
 **Expected result:**
@@ -51,7 +55,7 @@ export SID="<paste_session_id_here>"
 ## Test 1: Assign host-passthru
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-passthru \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.93","local_ip":"10.10.0.2","user_id":101}'
@@ -69,7 +73,7 @@ curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
 ## Test 2: Assign host-block
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/assign/host-block \
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-block \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.94","local_ip":"10.10.0.3","user_id":102}'
@@ -87,7 +91,7 @@ curl -X POST http://localhost:8080/api/v1/assign/host-block \
 ## Test 3: Assign port
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/assign/port \
+curl -X POST http://192.168.8.90:8080/api/v1/assign/port \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.95","public_port":8080,"local_ip":"10.10.0.4","local_port":80,"proto":"tcp","user_id":103}'
@@ -105,7 +109,7 @@ curl -X POST http://localhost:8080/api/v1/assign/port \
 ## Test 4: List assigned IPs
 
 ```bash
-curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned
+curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/assigned
 ```
 
 **Expected result (each assignment inside `assignments` now also carries the `user_id` sent at assign time, e.g. `"user_id": 101`):**
@@ -137,7 +141,7 @@ curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned
 ## Test 5: Whitelist (for host-block IP)
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/firewall/whitelist \
+curl -X POST http://192.168.8.90:8080/api/v1/firewall/whitelist \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.94","source_ip":"192.168.8.1","port":22}'
@@ -155,7 +159,7 @@ curl -X POST http://localhost:8080/api/v1/firewall/whitelist \
 ## Test 6: Blacklist
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/firewall/blacklist \
+curl -X POST http://192.168.8.90:8080/api/v1/firewall/blacklist \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.93","source_ip":"10.0.0.100","port":0}'
@@ -173,7 +177,7 @@ curl -X POST http://localhost:8080/api/v1/firewall/blacklist \
 ## Test 7: List firewall rules
 
 ```bash
-curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/firewall?public_ip=192.168.8.94"
+curl -H "X-Session-Id: $SID" "http://192.168.8.90:8080/api/v1/firewall?public_ip=192.168.8.94"
 ```
 
 **Expected result:**
@@ -196,7 +200,7 @@ curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/firewall?public_ip=19
 ## Test 8: Set rate limit
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/rate-limit \
+curl -X POST http://192.168.8.90:8080/api/v1/rate-limit \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.93","rate":1000,"burst":500}'
@@ -214,7 +218,7 @@ curl -X POST http://localhost:8080/api/v1/rate-limit \
 ## Test 9: Enable logging
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/logging \
+curl -X POST http://192.168.8.90:8080/api/v1/logging \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.93","enabled":true}'
@@ -232,7 +236,7 @@ curl -X POST http://localhost:8080/api/v1/logging \
 ## Test 10: Verify settings applied
 
 ```bash
-curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned | python3 -m json.tool
+curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/assigned | python3 -m json.tool
 ```
 
 **Expected result (check 192.168.8.93 settings):**
@@ -254,7 +258,7 @@ curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned | python3 -m 
 
 ```bash
 # Deassign port assignment (sequence 3, from Test 3's response)
-curl -X POST http://localhost:8080/api/v1/deassign \
+curl -X POST http://192.168.8.90:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"sequence":3}'
@@ -273,7 +277,7 @@ curl -X POST http://localhost:8080/api/v1/deassign \
 ## Test 12: Missing session ID (error case)
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-passthru \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.99","local_ip":"10.10.0.99"}'
 ```
@@ -291,7 +295,7 @@ curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
 ## Test 13: Invalid IP (error case)
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-passthru \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"invalid-ip","local_ip":"10.10.0.2"}'
@@ -310,7 +314,7 @@ curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
 ## Test 14: Not found (error case)
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/deassign \
+curl -X POST http://192.168.8.90:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"sequence":9999}'
@@ -330,14 +334,14 @@ curl -X POST http://localhost:8080/api/v1/deassign \
 
 ```bash
 # Assign, note the returned sequence
-curl -X POST http://localhost:8080/api/v1/assign/host-block \
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-block \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.96","local_ip":"10.10.0.5","user_id":104}'
 # => {"sequence": N}
 
 # First deassign: succeeds
-curl -X POST http://localhost:8080/api/v1/deassign \
+curl -X POST http://192.168.8.90:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"sequence":N}'
@@ -354,7 +358,7 @@ curl -X POST http://localhost:8080/api/v1/deassign \
 ```bash
 # Second deassign of the SAME sequence: RuleMapping entry was deleted after the
 # first successful deassign, so this now 404s instead of "assignment not found"
-curl -X POST http://localhost:8080/api/v1/deassign \
+curl -X POST http://192.168.8.90:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"sequence":N}'
@@ -373,7 +377,7 @@ curl -X POST http://localhost:8080/api/v1/deassign \
 ## Test 16: GET /billing
 
 ```bash
-curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/billing
+curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/billing
 ```
 
 **Expected result (array of per-user totals, sorted by user_id; only populated once the egress collect loop has run at least once — see `--counter-interval` on `serve`):**
@@ -386,7 +390,7 @@ curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/billing
 
 ### Filtered by a single user_id
 ```bash
-curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/billing?user_id=101"
+curl -H "X-Session-Id: $SID" "http://192.168.8.90:8080/api/v1/billing?user_id=101"
 ```
 
 **Expected result:**
@@ -398,7 +402,7 @@ curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/billing?user_id=101"
 
 ### Invalid user_id (error case)
 ```bash
-curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/billing?user_id=notanumber"
+curl -H "X-Session-Id: $SID" "http://192.168.8.90:8080/api/v1/billing?user_id=notanumber"
 ```
 
 **Expected result:**
@@ -413,14 +417,67 @@ curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/billing?user_id=notan
 
 ---
 
+## Test 17: Interface aliasing (`--wan-iface`, opt-in — separate server run)
+
+This test needs the server restarted with `--wan-iface` set, so run it on
+its own (stop any server from Tests 1-16 first: `sudo pkill purwabaya`).
+Use a throwaway interface so nothing real is touched:
+
+```bash
+sudo ip link add pwtest0 type dummy
+sudo ip link set pwtest0 up
+sudo ./purwabaya serve --wan-iface pwtest0
+```
+
+```bash
+curl -X POST http://192.168.8.90:8080/api/v1/session
+export SID="<paste_session_id_here>"
+
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-block \
+  -H "X-Session-Id: $SID" \
+  -H "Content-Type: application/json" \
+  -d '{"public_ip":"192.168.8.97","local_ip":"10.10.0.10","user_id":105}'
+# => {"sequence": N}
+
+ip addr show pwtest0
+```
+
+**Expected result:** the assign response is the usual `{"sequence": N}`,
+and `pwtest0` now lists `192.168.8.97/32`.
+
+```bash
+curl -X POST http://192.168.8.90:8080/api/v1/deassign \
+  -H "X-Session-Id: $SID" \
+  -H "Content-Type: application/json" \
+  -d '{"sequence":N}'
+
+ip addr show pwtest0
+```
+
+**Expected result:** `{"status": "ok", "cascaded": true}`, and
+`192.168.8.97` is gone from `pwtest0`.
+
+```bash
+# cleanup
+sudo pkill purwabaya
+sudo ip link delete pwtest0
+```
+
+> Also worth checking: assigning the same public IP twice in a row (or
+> restarting purwabaya with the IP still assigned) must not error just
+> because the alias already exists — `AddAlias`/`DelAlias` are idempotent
+> by design (`internal/ipalias`).
+
+---
+
 ## Cleanup
 
 ```bash
 # Deassign all remaining IPs
-curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned
+curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/assigned
 # Note the sequences (assignment ids) and deassign each one
 
-curl -X POST http://localhost:8080/api/v1/deassign \
+curl -X POST http://192.168.8.90:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"sequence":<SEQUENCE>}'
@@ -455,3 +512,4 @@ sudo rm -f /mnt/nvme/billing/checkpoint.gob
 | 14 | Unknown sequence | POST | Returns ERR_NOT_FOUND — "sequence N not found" (RuleMapping lookup, not Manager) |
 | 15 | Deassign same sequence twice | POST | Second call 404s — RuleMapping entry removed after first success |
 | 16 | `/billing` | GET | Returns per-user_id egress totals; `?user_id=N` filters; invalid `user_id` returns ERR_INVALID_PARAM |
+| 17 | `--wan-iface` (serve flag) | POST/GET | Assign adds `<ip>/32` to the interface, deassign removes it; off by default |
