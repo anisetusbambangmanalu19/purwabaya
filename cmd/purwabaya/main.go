@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"equnix.asia/purwabaya/internal/arpproxy"
 	"equnix.asia/purwabaya/internal/auditlog"
 	"equnix.asia/purwabaya/internal/billing"
 	"equnix.asia/purwabaya/internal/counter"
@@ -138,6 +139,7 @@ nft(8) script to a temp .conf for review, without touching the live ruleset):
   serve                  [--addr :8080] [--replicas host1,host2] [--mode eventual|strict] [--node-id name]
                          [--counter-interval 60s] [--no-counters] [--influxdb URL]
                          [--checkpoint-path /mnt/nvme/billing/checkpoint.gob] [--checkpoint-interval 60s]
+                         [--arp-proxy-iface eth0] [--arp-proxy-interval 30s]
 `)
 }
 
@@ -343,6 +345,8 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	influxURL := fs.String("influxdb", "", "InfluxDB write URL (e.g., http://localhost:8086/write?db=purwabaya)")
 	checkpointPath := fs.String("checkpoint-path", billing.DefaultCheckpointPath, "billing checkpoint file path")
 	checkpointInterval := fs.Duration("checkpoint-interval", billing.DefaultCheckpointInterval, "billing checkpoint interval")
+	arpProxyIface := fs.String("arp-proxy-iface", "", "interface to answer ARP on for managed public IPs (empty disables, requires CAP_NET_RAW)")
+	arpProxyInterval := fs.Duration("arp-proxy-interval", arpproxy.DefaultInterval, "arp proxy resync interval")
 	fs.Parse(args)
 
 	var peers []string
@@ -365,6 +369,24 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 			InfluxURL:  *influxURL,
 		}, logger)
 		coll.Start()
+	}
+
+	// Start ARP proxy unless no interface was given (opt-in: needs
+	// CAP_NET_RAW and a real public-facing interface, not every
+	// deployment has one to hand it).
+	var arpProxy *arpproxy.Proxy
+	if *arpProxyIface != "" {
+		var err error
+		arpProxy, err = arpproxy.New(arpproxy.Config{
+			Iface:    *arpProxyIface,
+			Interval: *arpProxyInterval,
+		}, logger)
+		if err != nil {
+			return err
+		}
+		if err := arpProxy.Start(); err != nil {
+			return err
+		}
 	}
 
 	// Restore the billing ledger before the HTTP server starts accepting
@@ -419,6 +441,9 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	// Stop counter collector (if running)
 	if coll != nil {
 		coll.Stop()
+	}
+	if arpProxy != nil {
+		arpProxy.Stop()
 	}
 	stopCheckpointLoop()
 	stopEgressCollectLoop()

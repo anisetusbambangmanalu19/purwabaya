@@ -32,6 +32,8 @@ Caller (CLI or HTTP) -> Manager (validation, cascade/redundancy rules)
 - Go 1.25+.
 - The `nft` binary (nftables package) on `PATH`.
 - No other dependencies — the module has zero external Go packages.
+- `CAP_NET_RAW` too, only if you turn on the [ARP proxy](#arp-proxy)
+  (`serve --arp-proxy-iface`).
 
 ## Build
 
@@ -212,6 +214,36 @@ sudo ./purwabaya serve --counter-interval 5s
   (`ip_counters,public_ip=<ip> packets=<n>i,bytes=<n>i <timestamp_ns>`), e.g.
   `--influxdb "http://localhost:8086/write?db=purwabaya"`. The JSONL file is
   still written when this is set — the two outputs aren't mutually exclusive.
+
+### ARP proxy
+
+`serve --arp-proxy-iface eth0` starts a background responder
+(`internal/arpproxy`) that answers ARP requests on `eth0` for every public
+IP that currently has an Assignment, replying with `eth0`'s own MAC. This
+is how a real deployment (see BR-08) makes an assigned public IP L2-reachable
+without purwabaya ever adding it as an interface address — the upstream
+router still owns routing the block to this box; the proxy only answers
+the "who has this IP" question once packets are already arriving here.
+
+It never calls into Manager/nftx's assign/deassign path directly: like the
+counter collector, it polls `nftx.LoadState` on `--arp-proxy-interval`
+(default `30s`) and diffs the live public-IP set against what it's
+currently answering for, so a restarted proxy self-heals from kernel state
+rather than depending on a call it might have missed.
+
+```sh
+sudo ./purwabaya serve --arp-proxy-iface eth0 --arp-proxy-interval 10s
+```
+
+- Disabled by default — omitting `--arp-proxy-iface` (or leaving it empty)
+  skips it entirely; no raw socket is opened.
+- Needs `CAP_NET_RAW` in addition to the `CAP_NET_ADMIN` purwabaya already
+  requires for nftables (the systemd unit below needs `AmbientCapabilities`
+  updated to include it if you turn this on).
+- If `eth0` isn't the interface the upstream router's ARP requests for
+  these IPs actually arrive on, this answers nothing — point it at
+  whichever interface faces the router, same interface a kernel-level
+  `proxy_arp` sysctl would need.
 
 ## Running as a systemd service
 
