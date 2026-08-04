@@ -264,6 +264,43 @@ sudo ./purwabaya serve --arp-proxy-iface eth0 --arp-proxy-interval 10s
   whichever interface faces the router, same interface a kernel-level
   `proxy_arp` sysctl would need.
 
+### TCP pipe logging
+
+`serve` tracks individual TCP connections ("pipes") through every managed
+public IP and persists them as two gob files an external system ("Caraka
+Cloud") pulls and ingests — a periodic snapshot of currently-open pipes,
+and an append-only log of finished ones:
+
+```sh
+sudo ./purwabaya serve \
+  --pipe-snapshot-path /mnt/nvme/pipelog/snapshot.gob --pipe-snapshot-interval 60s \
+  --pipe-transaction-path /mnt/nvme/pipelog/transactions.gob
+```
+
+Data source is nftables' own `log` statement, not `conntrack` — same
+"shell out to a CLI tool, never link netlink directly" approach as the
+rest of purwabaya, just applied to log-reading. Two non-terminating log
+rules (`internal/nftx`'s `synLogRuleText`/`finLogRuleText`) are added
+alongside every public IP's ingress counter at first assignment, and
+removed on full cascade, same lifecycle. `internal/pipelog` tails
+`journalctl -kf` for the resulting `PWSYN`/`PWFIN` lines:
+
+- **SYN** opens a pipe in memory only — nothing is written to the
+  transaction file yet.
+- **FIN** closes it and appends a `Transaction` (start/end timestamp,
+  client IP, public IP, ports) to `--pipe-transaction-path`. A FIN with no
+  matching open pipe (e.g. purwabaya started after the connection did) is
+  silently ignored.
+- The snapshot (`--pipe-snapshot-path`, every `--pipe-snapshot-interval`)
+  is a safety net for whatever's still open, restored on startup the same
+  tolerant way the billing checkpoint is — a missing/corrupt file just
+  means starting with an empty live set, not a failed startup.
+
+Only the client → public IP direction is tracked (the `inbound` chain
+sees the real client IP pre-DNAT); there's no retention/rotation policy
+for the transaction file yet, it's expected to keep growing until Caraka
+Cloud's own read offset makes that unnecessary.
+
 ## Running as a systemd service
 
 ```sh

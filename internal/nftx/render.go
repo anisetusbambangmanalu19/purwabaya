@@ -184,6 +184,10 @@ func Render(st State) (string, error) {
 		// 0. per-IP counter (non-terminating: counts all traffic, continues to next rule)
 		b.WriteString("\t\t" + ingressCounterRuleText(ip) + "\n")
 
+		// 0b. per-IP TCP pipe-open/close log (non-terminating, see internal/pipelog)
+		b.WriteString("\t\t" + synLogRuleText(ip) + "\n")
+		b.WriteString("\t\t" + finLogRuleText(ip) + "\n")
+
 		// 1. rate-limit drop
 		if settings.RateLimitPPS > 0 {
 			b.WriteString("\t\t" + rateLimitRuleText(ip, settings.RateLimitPPS, settings.RateBurst, settings.LoggingOn) + "\n")
@@ -246,9 +250,10 @@ func Render(st State) (string, error) {
 	return b.String(), nil
 }
 
-// ingressCounterRuleText, catchallRuleText, rateLimitRuleText,
-// blacklistRuleTexts, acceptRuleText and whitelistRuleTexts are the shared
-// rule-text builders for the `inbound` chain's rule kinds — used by both
+// ingressCounterRuleText, synLogRuleText, finLogRuleText, catchallRuleText,
+// rateLimitRuleText, blacklistRuleTexts, acceptRuleText and
+// whitelistRuleTexts are the shared rule-text builders for the `inbound`
+// chain's rule kinds — used by both
 // Render (the kept-but-unused-by-default full-rebuild path) and
 // incremental.go's targeted add/insert scripts, so the two paths always
 // produce byte-for-byte identical, LoadHandles-parseable rule text
@@ -256,6 +261,21 @@ func Render(st State) (string, error) {
 
 func ingressCounterRuleText(ip string) string {
 	return fmt.Sprintf("ip daddr %s counter comment %q", ip, fmt.Sprintf("cnt;ip=%s", ip))
+}
+
+// synLogRuleText and finLogRuleText mark the open/close of a TCP "pipe"
+// through a managed public IP for internal/pipelog to pick up via
+// `journalctl -kf` — the nft log line itself already carries the full
+// 5-tuple (SRC=/DST=/SPT=/DPT=), so the prefix stays a short constant
+// literal rather than embedding the IP. Both are non-terminating (no
+// verdict), same as the ingress counter, so they never affect the
+// accept/drop decision.
+func synLogRuleText(ip string) string {
+	return fmt.Sprintf("ip daddr %s tcp flags & (fin|syn|rst|ack) == syn log prefix \"PWSYN: \" comment %q", ip, encodeIPTaggedComment(tagSynLog, ip))
+}
+
+func finLogRuleText(ip string) string {
+	return fmt.Sprintf("ip daddr %s tcp flags & (fin) == fin log prefix \"PWFIN: \" comment %q", ip, encodeIPTaggedComment(tagFinLog, ip))
 }
 
 func catchallRuleText() string {

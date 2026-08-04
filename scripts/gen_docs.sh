@@ -20,6 +20,7 @@ declare -A PACKAGES=(
   [replication]="equnix.asia/purwabaya/internal/replication"
   [auditlog]="equnix.asia/purwabaya/internal/auditlog"
   [billing]="equnix.asia/purwabaya/internal/billing"
+  [pipelog]="equnix.asia/purwabaya/internal/pipelog"
 )
 
 INDEX="$OUT_DIR/README.md"

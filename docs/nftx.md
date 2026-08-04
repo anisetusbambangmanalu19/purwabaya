@@ -83,8 +83,9 @@ func DeassignScript(a model.Assignment, cascaded bool, aclHandles []uint64, h Ha
     DeassignScript builds the incremental delete-script for removing one
     assignment. cascaded is true when this was the last assignment on its public
     IP (Manager's existing cascade rule) — in that case the shared per-IP rules
-    (ingress counter, rate-limit if any) and every ACL rule handle passed in
-    aclHandles are torn down too, and the IP is removed from managed_ips.
+    (ingress counter, syn/fin pipe log, rate-limit if any) and every ACL rule
+    handle passed in aclHandles are torn down too, and the IP is removed from
+    managed_ips.
 
 func DeleteTables() error
     DeleteTables removes both purwabaya tables entirely (used for a clean
@@ -205,6 +206,8 @@ type IPCounter struct {
 type IPHandles struct {
 	IngressCounter uint64
 	RateLimit      uint64
+	SynLog         uint64 // TCP pipe-open log rule (tagSynLog)
+	FinLog         uint64 // TCP pipe-close log rule (tagFinLog)
 	FirstAccept    uint64 // earliest accept-all/port-accept rule for this IP
 	FirstWhitelist uint64 // earliest non-auto whitelist rule for this IP
 }

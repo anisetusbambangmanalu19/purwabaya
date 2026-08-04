@@ -89,6 +89,8 @@ func AssignScript(a model.Assignment, isFirstOnIP bool, h Handles) (string, erro
 	if isFirstOnIP {
 		b.WriteString(fmt.Sprintf("add element ip %s %s { %s }\n", FilterTable, ManagedSet, a.PublicIP))
 		b.WriteString(insertBefore(FilterTable, "inbound", h.Catchall, ingressCounterRuleText(a.PublicIP)))
+		b.WriteString(insertBefore(FilterTable, "inbound", h.Catchall, synLogRuleText(a.PublicIP)))
+		b.WriteString(insertBefore(FilterTable, "inbound", h.Catchall, finLogRuleText(a.PublicIP)))
 	}
 
 	if line := acceptRuleText(a.PublicIP, a); line != "" {
@@ -102,9 +104,9 @@ func AssignScript(a model.Assignment, isFirstOnIP bool, h Handles) (string, erro
 // DeassignScript builds the incremental delete-script for removing one
 // assignment. cascaded is true when this was the last assignment on its
 // public IP (Manager's existing cascade rule) — in that case the shared
-// per-IP rules (ingress counter, rate-limit if any) and every ACL rule
-// handle passed in aclHandles are torn down too, and the IP is removed
-// from managed_ips.
+// per-IP rules (ingress counter, syn/fin pipe log, rate-limit if any) and
+// every ACL rule handle passed in aclHandles are torn down too, and the IP
+// is removed from managed_ips.
 func DeassignScript(a model.Assignment, cascaded bool, aclHandles []uint64, h Handles) string {
 	ah := h.ByAssignment[a.ID]
 	var b strings.Builder
@@ -133,6 +135,12 @@ func DeassignScript(a model.Assignment, cascaded bool, aclHandles []uint64, h Ha
 		}
 		if ipH.IngressCounter != 0 {
 			b.WriteString(deleteRuleByHandle(FilterTable, "inbound", ipH.IngressCounter))
+		}
+		if ipH.SynLog != 0 {
+			b.WriteString(deleteRuleByHandle(FilterTable, "inbound", ipH.SynLog))
+		}
+		if ipH.FinLog != 0 {
+			b.WriteString(deleteRuleByHandle(FilterTable, "inbound", ipH.FinLog))
 		}
 		b.WriteString(fmt.Sprintf("delete element ip %s %s { %s }\n", FilterTable, ManagedSet, a.PublicIP))
 	}

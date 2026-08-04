@@ -90,6 +90,8 @@ const (
 	tagEgress    = "eg"
 	tagRateLimit = "rl"
 	tagAccept    = "acc"
+	tagSynLog    = "sl"
+	tagFinLog    = "fl"
 
 	catchallComment = "catchall"
 )

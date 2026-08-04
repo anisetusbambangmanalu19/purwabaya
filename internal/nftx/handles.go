@@ -18,6 +18,8 @@ type AssignmentHandles struct {
 type IPHandles struct {
 	IngressCounter uint64
 	RateLimit      uint64
+	SynLog         uint64 // TCP pipe-open log rule (tagSynLog)
+	FinLog         uint64 // TCP pipe-close log rule (tagFinLog)
 	FirstAccept    uint64 // earliest accept-all/port-accept rule for this IP
 	FirstWhitelist uint64 // earliest non-auto whitelist rule for this IP
 }
@@ -107,6 +109,18 @@ func LoadHandles() (Handles, error) {
 			if ip, ok := decodeIPTaggedComment(tagRateLimit, r.Comment); ok {
 				i := ipHandles(&h, ip)
 				i.RateLimit = uint64(r.Handle)
+				h.ByIP[ip] = *i
+				continue
+			}
+			if ip, ok := decodeIPTaggedComment(tagSynLog, r.Comment); ok {
+				i := ipHandles(&h, ip)
+				i.SynLog = uint64(r.Handle)
+				h.ByIP[ip] = *i
+				continue
+			}
+			if ip, ok := decodeIPTaggedComment(tagFinLog, r.Comment); ok {
+				i := ipHandles(&h, ip)
+				i.FinLog = uint64(r.Handle)
 				h.ByIP[ip] = *i
 				continue
 			}

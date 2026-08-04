@@ -642,6 +642,70 @@ came from the public IP.
 
 ---
 
+## Test 20: TCP pipe logging (`--pipe-snapshot-path`/`--pipe-transaction-path`)
+
+Needs a real kernel and `journalctl` access (run as root, same as
+everything else here). Restart the server with pipe logging pointed at a
+scratch location:
+
+```bash
+sudo mkdir -p /tmp/pipelog-test
+sudo ./purwabaya serve \
+  --pipe-snapshot-path /tmp/pipelog-test/snapshot.gob --pipe-snapshot-interval 5s \
+  --pipe-transaction-path /tmp/pipelog-test/transactions.gob
+```
+
+Assign a host-block/passthru IP (Test 1/2 style), then generate a real
+TCP connection through it and explicitly close it:
+
+```bash
+# from a client that can reach the assigned public IP:
+nc 192.168.8.93 80   # or any port the assignment forwards; Ctrl-C to close after connecting
+```
+
+```bash
+sudo journalctl -k | grep -E "PWSYN|PWFIN"
+```
+
+**Expected result:** one `PWSYN: ` line when the connection opens, one
+`PWFIN: ` line when it closes, both carrying `SRC=`/`DST=`/`SPT=`/`DPT=`
+matching the client and the assigned public IP.
+
+```bash
+# while the nc session is still open (before Ctrl-C), after one
+# snapshot interval has passed:
+ls -la /tmp/pipelog-test/snapshot.gob
+```
+
+**Expected result:** `snapshot.gob` exists and is non-empty while `nc` is
+still connected (it contains the pipe as a `LivePipe`); after closing the
+session and waiting past `--pipe-snapshot-interval` again, the next
+snapshot no longer lists it. There's no `dumpcheckpoint`-style inspector
+for this file yet (only the billing checkpoint has one) — a quick
+throwaway Go program calling `pipelog.Tracker.Restore` + printing the
+result is the way to actually decode it if you need to see the contents,
+not just confirm size/mtime changes.
+
+```bash
+ls -la /tmp/pipelog-test/transactions.gob
+```
+
+**Expected result:** the transaction file gains exactly one `Transaction`
+record after the `nc` session closes (start/end timestamp, client IP,
+public IP, ports) — file only grows, never shrinks (append-only).
+
+```bash
+# Deassign the IP, confirm the log rules go away too
+sudo nft list table ip purwabaya_filter | grep -E "PWSYN|PWFIN"
+# (before deassign: two lines, one per rule; after deassign: none)
+```
+
+```bash
+sudo rm -rf /tmp/pipelog-test
+```
+
+---
+
 ## Cleanup
 
 ```bash
@@ -687,3 +751,4 @@ sudo rm -f /mnt/nvme/billing/checkpoint.gob
 | 17 | `--replicas`/`/sync-status`/`/resync` | POST/GET | Bootstrap replays pre-existing state to a new peer automatically on startup (idempotent, 409-tolerant); replica gets the same ID; no re-forward loop; eventual mode fails soft + resyncs; strict mode fails the primary too. Needs two separate hosts. |
 | 18 | `/billing/restore` | POST | Reloads ledger from `--checkpoint-path` on demand; replaces (doesn't merge) in-memory data; corrupt file returns ERR_INTERNAL |
 | 19 | `/assign/port` `proto=icmp` | POST | Allows ping only — whitelist/blacklist can't scope to ICMP (no proto field), port=0/port-scoped ACL either opens everything or excludes icmp entirely |
+| 20 | `--pipe-snapshot-path`/`--pipe-transaction-path` | n/a | PWSYN/PWFIN logged on connection open/close; snapshot has live pipes, transaction log gets a record on close; both rules removed on deassign |

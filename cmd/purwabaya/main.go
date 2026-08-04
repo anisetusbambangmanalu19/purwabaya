@@ -27,6 +27,7 @@ import (
 	"equnix.asia/purwabaya/internal/manager"
 	"equnix.asia/purwabaya/internal/model"
 	"equnix.asia/purwabaya/internal/nftx"
+	"equnix.asia/purwabaya/internal/pipelog"
 	"equnix.asia/purwabaya/internal/replication"
 )
 
@@ -142,6 +143,8 @@ nft(8) script to a temp .conf for review, without touching the live ruleset):
                          [--counter-interval 60s] [--no-counters] [--influxdb URL]
                          [--checkpoint-path /mnt/nvme/billing/checkpoint.gob] [--checkpoint-interval 60s]
                          [--arp-proxy-iface eth0] [--arp-proxy-interval 30s]
+                         [--pipe-snapshot-path /mnt/nvme/pipelog/snapshot.gob] [--pipe-snapshot-interval 60s]
+                         [--pipe-transaction-path /mnt/nvme/pipelog/transactions.gob]
 `)
 }
 
@@ -349,6 +352,9 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	checkpointInterval := fs.Duration("checkpoint-interval", billing.DefaultCheckpointInterval, "billing checkpoint interval")
 	arpProxyIface := fs.String("arp-proxy-iface", "", "interface to answer ARP on for managed public IPs (empty disables, requires CAP_NET_RAW)")
 	arpProxyInterval := fs.Duration("arp-proxy-interval", arpproxy.DefaultInterval, "arp proxy resync interval")
+	pipeSnapshotPath := fs.String("pipe-snapshot-path", pipelog.DefaultSnapshotPath, "TCP pipe live-snapshot file path")
+	pipeSnapshotInterval := fs.Duration("pipe-snapshot-interval", pipelog.DefaultSnapshotInterval, "TCP pipe snapshot interval")
+	pipeTransactionPath := fs.String("pipe-transaction-path", pipelog.DefaultTransactionPath, "TCP pipe finished-transaction log path")
 	fs.Parse(args)
 
 	var peers []string
@@ -412,6 +418,28 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	stopCheckpointLoop := billingCounter.StartCheckpointLoop(*checkpointInterval, *checkpointPath)
 	stopEgressCollectLoop := billingCounter.StartEgressCollectLoop(*counterInterval)
 
+	// TCP pipe logging (snapshot of live pipes + append-only log of
+	// finished ones, see internal/pipelog) — tracks connections through
+	// managed public IPs via the syn/fin log rules internal/nftx adds
+	// alongside every assignment, tailed here via journalctl. The
+	// snapshot restore is a safety net (non-fatal, same posture as the
+	// billing checkpoint); the transaction log is meant to never lose an
+	// entry, so failing to open it is fatal rather than silently
+	// dropping every finished pipe from here on.
+	pipeTracker := pipelog.New()
+	if err := pipeTracker.Restore(*pipeSnapshotPath); err != nil {
+		logger.Printf("pipelog snapshot restore failed, starting with an empty live set: %v", err)
+	}
+	stopPipeSnapshotLoop := pipeTracker.StartSnapshotLoop(*pipeSnapshotInterval, *pipeSnapshotPath)
+	pipeTxLog, err := pipelog.OpenTransactionLog(*pipeTransactionPath)
+	if err != nil {
+		return fmt.Errorf("open pipe transaction log: %w", err)
+	}
+	stopJournalTail, err := pipelog.StartJournalTail(pipeTracker, pipeTxLog)
+	if err != nil {
+		logger.Printf("pipelog journal tail failed to start, TCP pipes will not be tracked: %v", err)
+	}
+
 	srv := httpapi.New(m, repl, logger, billingCounter, *checkpointPath)
 	httpSrv := &http.Server{
 		Addr:              *addr,
@@ -469,6 +497,13 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	}
 	stopCheckpointLoop()
 	stopEgressCollectLoop()
+	stopPipeSnapshotLoop()
+	if stopJournalTail != nil {
+		stopJournalTail()
+	}
+	if err := pipeTxLog.Close(); err != nil {
+		logger.Printf("pipe transaction log close error: %v", err)
+	}
 
 	logger.Printf("shutdown complete")
 	return nil
