@@ -184,9 +184,10 @@ not a change to the business logic.
 
 Every mutating call is forwarded to configured peers after applying
 locally, using the same ID the primary generated (so both nodes agree on
-IDs — see the optional `id` field in the OpenAPI request schemas). A
-replica does not re-forward a request it received via replication
-(`X-Replicated-From` header, loop prevention).
+IDs — sent as the `X-Assigned-Id` header on the forwarded call, never a
+body field; a normal caller never sees or sends it). A replica does not
+re-forward a request it received via replication (`X-Replicated-From`
+header, loop prevention).
 
 - **Eventual (default)**: primary replies immediately; the replica push
   retries in the background with a bounded attempt count. Failures show up
@@ -201,6 +202,19 @@ diff/reconciliation — the assign/whitelist/etc. endpoints reject
 re-creating something that already exists, so a replica that's been down
 long enough to fully diverge should be rebuilt from scratch rather than
 resynced.
+
+**Bootstrap on startup.** Push/Resync only ever cover mutations going
+forward — they never backfill state that existed before a peer was added.
+To close that gap, every time `serve` starts with `--replicas` set, it
+also replays its entire current state (every assignment, ACL entry, and
+rate-limit/logging setting) to each configured peer in the background, so
+a fresh or catching-up replica ends up consistent without any manual
+step. This runs on every startup, not just the first time — it's
+idempotent, since anything a peer already has just gets a `409` (treated
+as "already caught up," not an error) — and it's additive only: it never
+removes state a peer has that the primary doesn't. A replica that's
+diverged enough to have stale extra state should still be rebuilt from
+scratch, same as with Resync.
 
 ### Counters
 

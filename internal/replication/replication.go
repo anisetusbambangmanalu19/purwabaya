@@ -50,6 +50,7 @@ type Replicator interface {
 	Push(op Operation) error
 	ListPending() []PendingEntry
 	Resync(peer string) error
+	SendOnce(peer string, op Operation) (statusCode int, err error)
 }
 
 type Mode string
@@ -153,6 +154,36 @@ func (r *replicator) send(peer string, op Operation) error {
 		return fmt.Errorf("%s %s: status %d: %s", op.Method, peer+op.Path, resp.StatusCode, string(body))
 	}
 	return nil
+}
+
+// SendOnce performs one synchronous, one-shot send of op to peer and
+// returns the peer's HTTP status code (0 if the request itself couldn't
+// be built/sent, in which case err is set). Unlike Push, a non-2xx
+// response is not retried and never becomes a PendingEntry — this is for
+// callers that expect a particular non-2xx status as a routine, non-error
+// outcome (bootstrap replay treats 409 as "already caught up") and would
+// otherwise waste Push's retries on a status that will never change.
+func (r *replicator) SendOnce(peer string, op Operation) (statusCode int, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), r.cfg.HTTPClient.Timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, op.Method, peer+op.Path, bytes.NewReader(op.Body))
+	if err != nil {
+		return 0, fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(sessionHeader, op.SessionID)
+	req.Header.Set(replicatedFromHeader, r.cfg.NodeID)
+	if op.AssignedID != 0 {
+		req.Header.Set(assignedIDHeader, strconv.Itoa(int(op.AssignedID)))
+	}
+
+	resp, err := r.cfg.HTTPClient.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("%s %s: %w", op.Method, peer+op.Path, err)
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, nil
 }
 
 func (r *replicator) ListPending() []PendingEntry {

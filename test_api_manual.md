@@ -427,15 +427,60 @@ with whatever the "primary" already wrote to the identical table.
 Below, `PRIMARY_HOST` = `192.168.8.90` (the server used in Tests 1-16),
 `REPLICA_HOST` = a second machine/VM's address — substitute your own.
 
-### Start the replica first (on REPLICA_HOST)
+### 0. Bootstrap on startup (pre-existing state gets caught up automatically)
+
+This has to run *before* replication is ever configured, so it needs its
+own sequence — do this first, before "Start the replica"/"Start the
+primary" below.
+
 ```bash
+# PRIMARY_HOST, no --replicas yet:
+sudo ./purwabaya serve --node-id primary
+curl -X POST http://192.168.8.90:8080/api/v1/session
+export SID="<paste_session_id_here>"
+
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-block \
+  -H "X-Session-Id: $SID" \
+  -H "Content-Type: application/json" \
+  -d '{"public_ip":"192.168.8.101","local_ip":"10.10.0.14","user_id":109}'
+# => {"sequence": N} — this assignment now exists ONLY on the primary,
+# replication was never configured when it was made
+
+sudo pkill purwabaya
+```
+
+```bash
+# REPLICA_HOST, fresh, no prior state:
 sudo ./purwabaya serve --node-id replica1
 ```
 
-### Start the primary (on PRIMARY_HOST), pointed at the replica
 ```bash
+# PRIMARY_HOST again, NOW with --replicas set for the first time:
+sudo ./purwabaya serve --replicas http://REPLICA_HOST:8080 --mode eventual --node-id primary
+
+# without calling /resync or anything else manually:
+curl -H "X-Session-Id: $SID" http://REPLICA_HOST:8080/api/v1/assigned
+```
+
+**Expected result:** `192.168.8.101` (sequence `N` from before) shows up
+on the replica automatically, within a few seconds of the primary
+starting — `bootstrapReplicas` replayed it in the background at startup,
+nobody had to call `/resync` or manually re-create it.
+
+```bash
+# restart the primary once more (replica already caught up this time)
+sudo pkill purwabaya
 sudo ./purwabaya serve --replicas http://REPLICA_HOST:8080 --mode eventual --node-id primary
 ```
+
+**Expected result:** no errors, no duplicate assignment on the replica —
+bootstrap re-runs every startup but is idempotent (the replica just
+returns `409` for an assignment it already has, which is treated as
+success, not logged as a failure).
+
+Both nodes are now up and connected (primary with `--replicas` pointed at
+the replica, from the last step above) — continue directly to the tests
+below on this same pair, no need to restart either one.
 
 ### 1. Basic replication
 ```bash
@@ -551,6 +596,52 @@ curl -X POST http://192.168.8.90:8080/api/v1/billing/restore \
 
 ---
 
+## Test 19: Allow ping only (`/assign/port` with `proto=icmp`)
+
+Whitelist/blacklist can't scope to ICMP specifically — `ACLEntry` has no
+`proto` field, so a port-scoped ACL entry only ever renders as tcp+udp
+(`portMatches` in `internal/nftx/render.go`), and a `port: 0` entry opens
+*everything*, not just ping. The only precise way to allow just ICMP is a
+port-type assignment with `proto: "icmp"` — `public_port`/`local_port`
+must both be `0` (icmp has no ports).
+
+```bash
+curl -X POST http://192.168.8.90:8080/api/v1/assign/port \
+  -H "X-Session-Id: $SID" \
+  -H "Content-Type: application/json" \
+  -d '{"public_ip":"192.168.8.102","public_port":0,"local_ip":"10.10.0.15","local_port":0,"proto":"icmp","user_id":110}'
+```
+
+**Expected result:**
+```json
+{
+  "sequence": N
+}
+```
+
+```bash
+# Verify the rendered rules directly
+sudo nft list table ip purwabaya_nat | grep icmp
+sudo nft list table ip purwabaya_filter | grep icmp
+```
+
+**Expected result:** one `ip protocol icmp dnat to 10.10.0.15` line in
+`purwabaya_nat`'s `prerouting` chain, one `ip protocol icmp snat to
+192.168.8.102` in `postrouting`, and one `ip protocol icmp accept` in
+`purwabaya_filter`'s `inbound` chain — no port match on any of them.
+
+```bash
+# From a real client that can route to 192.168.8.102:
+ping -c 3 192.168.8.102
+```
+
+**Expected result:** replies come back — DNAT forwards the echo request
+to `10.10.0.15` (which must itself actually respond to ICMP), SNAT
+rewrites the reply's source back to `192.168.8.102` so it looks like it
+came from the public IP.
+
+---
+
 ## Cleanup
 
 ```bash
@@ -593,5 +684,6 @@ sudo rm -f /mnt/nvme/billing/checkpoint.gob
 | 14 | Unknown sequence | POST | Returns ERR_NOT_FOUND — "sequence N not found" (RuleMapping lookup, not Manager) |
 | 15 | Deassign same sequence twice | POST | Second call 404s — RuleMapping entry removed after first success |
 | 16 | `/billing` | GET | Returns per-user_id egress totals; `?user_id=N` filters; invalid `user_id` returns ERR_INVALID_PARAM |
-| 17 | `--replicas`/`/sync-status`/`/resync` | POST/GET | Replica gets the same ID; no re-forward loop; eventual mode fails soft + resyncs; strict mode fails the primary too. Needs two separate hosts. |
+| 17 | `--replicas`/`/sync-status`/`/resync` | POST/GET | Bootstrap replays pre-existing state to a new peer automatically on startup (idempotent, 409-tolerant); replica gets the same ID; no re-forward loop; eventual mode fails soft + resyncs; strict mode fails the primary too. Needs two separate hosts. |
 | 18 | `/billing/restore` | POST | Reloads ledger from `--checkpoint-path` on demand; replaces (doesn't merge) in-memory data; corrupt file returns ERR_INTERNAL |
+| 19 | `/assign/port` `proto=icmp` | POST | Allows ping only — whitelist/blacklist can't scope to ICMP (no proto field), port=0/port-scoped ACL either opens everything or excludes icmp entirely |

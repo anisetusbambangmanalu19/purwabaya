@@ -68,6 +68,7 @@ type Replicator interface {
 	Push(op Operation) error
 	ListPending() []PendingEntry
 	Resync(peer string) error
+	SendOnce(peer string, op Operation) (statusCode int, err error)
 }
     Replicator forwards an Operation to every configured peer. Push never blocks
     the caller in eventual mode; it returns an error in strict mode if any peer

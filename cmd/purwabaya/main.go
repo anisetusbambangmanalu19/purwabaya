@@ -25,6 +25,7 @@ import (
 	"equnix.asia/purwabaya/internal/counter"
 	"equnix.asia/purwabaya/internal/httpapi"
 	"equnix.asia/purwabaya/internal/manager"
+	"equnix.asia/purwabaya/internal/model"
 	"equnix.asia/purwabaya/internal/nftx"
 	"equnix.asia/purwabaya/internal/replication"
 )
@@ -361,6 +362,15 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 		NodeID: *nodeID,
 	})
 
+	// Catch up every configured peer on state that already existed before
+	// it joined (or before --replicas was even set) — Push/Resync only
+	// ever cover mutations going forward, never a backfill. Runs every
+	// startup, not just "the first time"; safe to repeat because it's
+	// idempotent (an entry the peer already has just 409s). Backgrounded
+	// so an unreachable replica at boot never delays this node's own
+	// startup or its ability to serve real traffic.
+	go bootstrapReplicas(m, repl, peers, logger)
+
 	// Start counter collector unless disabled
 	var coll *counter.Collector
 	if !*noCounters {
@@ -462,4 +472,142 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 
 	logger.Printf("shutdown complete")
 	return nil
+}
+
+// bootstrapSessionID marks every operation bootstrapReplicas sends so a
+// replica's own audit log can tell these apart from real caller-driven
+// mutations.
+const bootstrapSessionID = "bootstrap-replay"
+
+// bootstrapReplicas replays this node's entire current state (every
+// assignment, its ACL entries, its rate-limit/logging settings) to every
+// configured peer, so a replica that's joining late — or was never
+// caught up because it wasn't configured as a peer yet when past
+// mutations happened — ends up consistent without any manual step.
+// Push/Resync only ever cover mutations going forward; this is the
+// backfill neither of them does (see Resync's own doc comment).
+//
+// Runs every time serve starts with --replicas set, not just "the first
+// time" — there's no persistent bookkeeping of "have I bootstrapped this
+// peer before". That's safe because it's idempotent: replaying something
+// a peer already has just gets a 409 (ErrConflict), which is treated as
+// "already caught up", not a failure. Anything else is logged and
+// skipped — this is a best-effort catch-up, never something that should
+// block serve from starting or from serving real traffic.
+//
+// Additive only: this never deletes anything a peer has that the primary
+// doesn't (same scope limit Resync already documents — a replica that's
+// diverged enough to have stale extra state should be rebuilt, not
+// reconciled here).
+func bootstrapReplicas(m *manager.Manager, repl replication.Replicator, peers []string, logger *log.Logger) {
+	if len(peers) == 0 {
+		return
+	}
+	summaries, err := m.GetAssignedIPs()
+	if err != nil {
+		logger.Printf("bootstrap: list assigned IPs: %v", err)
+		return
+	}
+
+	for _, sum := range summaries {
+		var ops []replication.Operation
+
+		for _, a := range sum.Assignments {
+			path, body := assignOperationFor(a)
+			ops = append(ops, replication.Operation{
+				Method: "POST", Path: path, Body: body,
+				SessionID: bootstrapSessionID, AssignedID: a.ID,
+			})
+		}
+
+		acl, err := m.GetFirewallList(sum.PublicIP)
+		if err != nil {
+			logger.Printf("bootstrap: list firewall for %s: %v", sum.PublicIP, err)
+		}
+		for _, e := range acl {
+			if e.AutoCreated {
+				// Regenerated as a side effect of its parent assignment
+				// (same as Render already excludes these), not
+				// independently replayable.
+				continue
+			}
+			path, body := aclOperationFor(e)
+			ops = append(ops, replication.Operation{
+				Method: "POST", Path: path, Body: body,
+				SessionID: bootstrapSessionID, AssignedID: e.ID,
+			})
+		}
+
+		if sum.Settings.RateLimitPPS > 0 || sum.Settings.RateBurst > 0 {
+			body, _ := json.Marshal(map[string]any{
+				"public_ip": sum.PublicIP, "rate": sum.Settings.RateLimitPPS, "burst": sum.Settings.RateBurst,
+			})
+			ops = append(ops, replication.Operation{Method: "POST", Path: "/api/v1/rate-limit", Body: body, SessionID: bootstrapSessionID})
+		}
+		if sum.Settings.LoggingOn {
+			body, _ := json.Marshal(map[string]any{"public_ip": sum.PublicIP, "enabled": true})
+			ops = append(ops, replication.Operation{Method: "POST", Path: "/api/v1/logging", Body: body, SessionID: bootstrapSessionID})
+		}
+
+		for _, peer := range peers {
+			for _, op := range ops {
+				status, err := repl.SendOnce(peer, op)
+				switch {
+				case err != nil:
+					logger.Printf("bootstrap: %s %s -> %s: %v", op.Method, op.Path, peer, err)
+				case status == http.StatusConflict:
+					// Already caught up — expected on every restart after
+					// the first successful bootstrap.
+				case status >= 300:
+					logger.Printf("bootstrap: %s %s -> %s: status %d", op.Method, op.Path, peer, status)
+				}
+			}
+		}
+	}
+}
+
+// assignOperationFor builds the request body an assign endpoint expects
+// for a already-existing Assignment, so it can be replayed verbatim to a
+// peer (see assignRequest in internal/httpapi/server.go — field names
+// must match).
+func assignOperationFor(a model.Assignment) (path string, body []byte) {
+	req := map[string]any{
+		"public_ip": a.PublicIP,
+		"local_ip":  a.LocalIP,
+		"user_id":   a.UserID,
+	}
+	switch a.Type {
+	case model.TypeHostBlock:
+		path = "/api/v1/assign/host-block"
+	case model.TypeHostPassthru:
+		path = "/api/v1/assign/host-passthru"
+	case model.TypePort:
+		path = "/api/v1/assign/port"
+		req["public_port"] = a.PublicPort
+		req["local_port"] = a.LocalPort
+		req["proto"] = a.Proto
+	}
+	body, _ = json.Marshal(req)
+	return path, body
+}
+
+// aclOperationFor builds the request body a firewall endpoint expects for
+// an already-existing ACLEntry (see aclRequest in
+// internal/httpapi/server.go). force is always true — the redundancy
+// checks (e.g. "IP is already open by default") only make sense for a
+// brand-new mutation, not a faithful replay of state that already passed
+// them once on the primary.
+func aclOperationFor(e model.ACLEntry) (path string, body []byte) {
+	if e.Action == model.ACLWhitelist {
+		path = "/api/v1/firewall/whitelist"
+	} else {
+		path = "/api/v1/firewall/blacklist"
+	}
+	body, _ = json.Marshal(map[string]any{
+		"public_ip": e.PublicIP,
+		"source_ip": e.SourceIP,
+		"port":      e.Port,
+		"force":     true,
+	})
+	return path, body
 }
