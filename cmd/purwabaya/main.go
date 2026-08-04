@@ -132,7 +132,7 @@ nft(8) script to a temp .conf for review, without touching the live ruleset):
   assign-host-block     --public-ip IP --local-ip IP [--user-id N] [--dry-run]
   assign-host-passthru  --public-ip IP --local-ip IP [--user-id N] [--dry-run]
   assign-port           --public-ip IP --public-port N --local-ip IP --local-port N --proto tcp|udp|icmp|any [--user-id N] [--dry-run]
-  deassign               --id ID [--dry-run]
+  deassign               --sequence N [--dry-run]
   whitelist              --public-ip IP [--source-ip IP] [--port N] [--force] [--dry-run]
   blacklist              --public-ip IP [--source-ip IP] [--port N] [--force] [--dry-run]
   firewall-list          --public-ip IP
@@ -240,11 +240,11 @@ func cmdAssignPort(m *manager.Manager, args []string) error {
 
 func cmdDeassign(m *manager.Manager, args []string) error {
 	fs := flag.NewFlagSet("deassign", flag.ExitOnError)
-	id := fs.Int("id", 0, "assignment ID")
+	sequence := fs.Int("sequence", 0, "assignment sequence (same value the HTTP API calls sequence)")
 	dryRun := fs.Bool("dry-run", false, "write & check the script, don't apply")
 	fs.Parse(args)
 
-	cascaded, dryRunPath, err := m.Deassign(int32(*id), *dryRun)
+	cascaded, dryRunPath, err := m.Deassign(int32(*sequence), *dryRun)
 	if err != nil {
 		return err
 	}

@@ -182,9 +182,9 @@ sudo ./purwabaya assigned
 ]
 ```
 
-### Deassign one IP (use ID 2 for 203.0.113.51)
+### Deassign one IP (use sequence 2 for 203.0.113.51)
 ```bash
-sudo ./purwabaya deassign --id 2
+sudo ./purwabaya deassign --sequence 2
 ```
 
 **Expected result:**
@@ -211,7 +211,7 @@ ip daddr 203.0.113.50 counter packets 0 bytes 0 comment "cnt;ip=203.0.113.50"
 
 ### Deassign the last IP
 ```bash
-sudo ./purwabaya deassign --id 1
+sudo ./purwabaya deassign --sequence 1
 ```
 
 **Expected result:**
@@ -315,10 +315,10 @@ sudo ./purwabaya assign-host-block --public-ip 203.0.113.61 --local-ip 10.0.0.61
 }
 ```
 
-### Deassign still works the same way (--id, unchanged at CLI level)
+### Deassign, now unified with the HTTP API's terminology (--sequence)
 ```bash
-sudo ./purwabaya deassign --id 1
-sudo ./purwabaya deassign --id 2
+sudo ./purwabaya deassign --sequence 1
+sudo ./purwabaya deassign --sequence 2
 ```
 
 **Expected result (both):**
@@ -329,7 +329,7 @@ sudo ./purwabaya deassign --id 2
 }
 ```
 
-> Note: the HTTP API's `/api/v1/deassign` now takes `{"sequence": N}` instead of `{"id": N}` (same numeric value, different field name, plus a RuleMapping existence check) — the CLI's `deassign --id` flag itself didn't change.
+> Note: the CLI's `deassign` flag is `--sequence` (renamed from `--id`), matching the HTTP API's `/api/v1/deassign` `{"sequence": N}` body field — same underlying value (`model.Assignment.ID`) either way, just one name across both layers now instead of two.
 
 ---
 

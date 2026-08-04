@@ -61,7 +61,7 @@ sudo ./purwabaya firewall-list --public-ip 203.0.113.10
 sudo ./purwabaya assigned
 sudo ./purwabaya rate-limit --public-ip 203.0.113.10 --rate 500 --burst 100
 sudo ./purwabaya logging --public-ip 203.0.113.10 --enabled true
-sudo ./purwabaya deassign --id <id>
+sudo ./purwabaya deassign --sequence <sequence>
 ```
 
 All commands print JSON to stdout; errors print `{"error","code"}` to
