@@ -151,6 +151,7 @@ Full route list, request/response schemas, and error codes are in
 | `POST /api/v1/logging` | drop-only logging on/off per IP |
 | `POST /api/v1/session` | mint an opaque session id (convenience) |
 | `GET /api/v1/sync-status` / `POST /api/v1/resync` | replication recovery |
+| `POST /api/v1/billing/restore` | reload the egress ledger from `--checkpoint-path` on demand |
 
 Every mutating endpoint also takes `"dry_run": true` in its JSON body: same
 write-and-syntax-check-a-temp-.conf behavior as the CLI's `--dry-run`

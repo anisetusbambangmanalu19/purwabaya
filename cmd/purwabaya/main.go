@@ -402,7 +402,7 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	stopCheckpointLoop := billingCounter.StartCheckpointLoop(*checkpointInterval, *checkpointPath)
 	stopEgressCollectLoop := billingCounter.StartEgressCollectLoop(*counterInterval)
 
-	srv := httpapi.New(m, repl, logger, billingCounter)
+	srv := httpapi.New(m, repl, logger, billingCounter, *checkpointPath)
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),

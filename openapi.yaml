@@ -368,6 +368,26 @@ paths:
                 items: { $ref: "#/components/schemas/BillingSummary" }
         "400": { $ref: "#/components/responses/BadRequest" }
 
+  /billing/restore:
+    post:
+      tags: [billing]
+      summary: >
+        Re-read the billing checkpoint file at the server's configured
+        --checkpoint-path on demand, replacing the in-memory ledger
+        wholesale (not a merge) with whatever's in the file. The same
+        restore cmdServe already runs once, automatically, at startup —
+        this lets an operator trigger it again without restarting the
+        process. Always uses the configured path; the request body
+        cannot override it, since the HTTP API never takes an arbitrary
+        filesystem path from a caller.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusResponse" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
   /resync:
     post:
       tags: [replication]
@@ -420,6 +440,11 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     BadGateway:
       description: Replica sync failed (strict replication mode only)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    InternalError:
+      description: Unexpected server-side failure (e.g. checkpoint file unreadable/corrupt)
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

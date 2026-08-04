@@ -31,7 +31,7 @@ sudo ./purwabaya serve --counter-interval 5s
 
 ### Get session ID (required for all requests)
 ```bash
-curl -X POST http://localhost:8080/api/v1/session
+curl -X POST http://192.168.8.90:8080/api/v1/session
 ```
 
 **Expected result:**
@@ -51,7 +51,7 @@ export SID="<paste_session_id_here>"
 ## Test 1: Assign host-passthru
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-passthru \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.93","local_ip":"10.10.0.2","user_id":101}'
@@ -69,7 +69,7 @@ curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
 ## Test 2: Assign host-block
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/assign/host-block \
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-block \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.94","local_ip":"10.10.0.3","user_id":102}'
@@ -87,7 +87,7 @@ curl -X POST http://localhost:8080/api/v1/assign/host-block \
 ## Test 3: Assign port
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/assign/port \
+curl -X POST http://192.168.8.90:8080/api/v1/assign/port \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.95","public_port":8080,"local_ip":"10.10.0.4","local_port":80,"proto":"tcp","user_id":103}'
@@ -105,7 +105,7 @@ curl -X POST http://localhost:8080/api/v1/assign/port \
 ## Test 4: List assigned IPs
 
 ```bash
-curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned
+curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/assigned
 ```
 
 **Expected result (each assignment inside `assignments` now also carries the `user_id` sent at assign time, e.g. `"user_id": 101`):**
@@ -137,7 +137,7 @@ curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned
 ## Test 5: Whitelist (for host-block IP)
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/firewall/whitelist \
+curl -X POST http://192.168.8.90:8080/api/v1/firewall/whitelist \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.94","source_ip":"192.168.8.1","port":22}'
@@ -155,7 +155,7 @@ curl -X POST http://localhost:8080/api/v1/firewall/whitelist \
 ## Test 6: Blacklist
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/firewall/blacklist \
+curl -X POST http://192.168.8.90:8080/api/v1/firewall/blacklist \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.93","source_ip":"10.0.0.100","port":0}'
@@ -173,7 +173,7 @@ curl -X POST http://localhost:8080/api/v1/firewall/blacklist \
 ## Test 7: List firewall rules
 
 ```bash
-curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/firewall?public_ip=192.168.8.94"
+curl -H "X-Session-Id: $SID" "http://192.168.8.90:8080/api/v1/firewall?public_ip=192.168.8.94"
 ```
 
 **Expected result:**
@@ -196,7 +196,7 @@ curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/firewall?public_ip=19
 ## Test 8: Set rate limit
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/rate-limit \
+curl -X POST http://192.168.8.90:8080/api/v1/rate-limit \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.93","rate":1000,"burst":500}'
@@ -214,7 +214,7 @@ curl -X POST http://localhost:8080/api/v1/rate-limit \
 ## Test 9: Enable logging
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/logging \
+curl -X POST http://192.168.8.90:8080/api/v1/logging \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.93","enabled":true}'
@@ -232,7 +232,7 @@ curl -X POST http://localhost:8080/api/v1/logging \
 ## Test 10: Verify settings applied
 
 ```bash
-curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned | python3 -m json.tool
+curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/assigned | python3 -m json.tool
 ```
 
 **Expected result (check 192.168.8.93 settings):**
@@ -254,7 +254,7 @@ curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned | python3 -m 
 
 ```bash
 # Deassign port assignment (sequence 3, from Test 3's response)
-curl -X POST http://localhost:8080/api/v1/deassign \
+curl -X POST http://192.168.8.90:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"sequence":3}'
@@ -273,7 +273,7 @@ curl -X POST http://localhost:8080/api/v1/deassign \
 ## Test 12: Missing session ID (error case)
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-passthru \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.99","local_ip":"10.10.0.99"}'
 ```
@@ -291,7 +291,7 @@ curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
 ## Test 13: Invalid IP (error case)
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-passthru \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"invalid-ip","local_ip":"10.10.0.2"}'
@@ -310,7 +310,7 @@ curl -X POST http://localhost:8080/api/v1/assign/host-passthru \
 ## Test 14: Not found (error case)
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/deassign \
+curl -X POST http://192.168.8.90:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"sequence":9999}'
@@ -330,14 +330,14 @@ curl -X POST http://localhost:8080/api/v1/deassign \
 
 ```bash
 # Assign, note the returned sequence
-curl -X POST http://localhost:8080/api/v1/assign/host-block \
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-block \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"public_ip":"192.168.8.96","local_ip":"10.10.0.5","user_id":104}'
 # => {"sequence": N}
 
 # First deassign: succeeds
-curl -X POST http://localhost:8080/api/v1/deassign \
+curl -X POST http://192.168.8.90:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"sequence":N}'
@@ -354,7 +354,7 @@ curl -X POST http://localhost:8080/api/v1/deassign \
 ```bash
 # Second deassign of the SAME sequence: RuleMapping entry was deleted after the
 # first successful deassign, so this now 404s instead of "assignment not found"
-curl -X POST http://localhost:8080/api/v1/deassign \
+curl -X POST http://192.168.8.90:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"sequence":N}'
@@ -373,7 +373,7 @@ curl -X POST http://localhost:8080/api/v1/deassign \
 ## Test 16: GET /billing
 
 ```bash
-curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/billing
+curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/billing
 ```
 
 **Expected result (array of per-user totals, sorted by user_id; only populated once the egress collect loop has run at least once — see `--counter-interval` on `serve`):**
@@ -386,7 +386,7 @@ curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/billing
 
 ### Filtered by a single user_id
 ```bash
-curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/billing?user_id=101"
+curl -H "X-Session-Id: $SID" "http://192.168.8.90:8080/api/v1/billing?user_id=101"
 ```
 
 **Expected result:**
@@ -398,7 +398,7 @@ curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/billing?user_id=101"
 
 ### Invalid user_id (error case)
 ```bash
-curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/billing?user_id=notanumber"
+curl -H "X-Session-Id: $SID" "http://192.168.8.90:8080/api/v1/billing?user_id=notanumber"
 ```
 
 **Expected result:**
@@ -413,14 +413,152 @@ curl -H "X-Session-Id: $SID" "http://localhost:8080/api/v1/billing?user_id=notan
 
 ---
 
+## Test 17: Replication (`--replicas`, "mainwall" peers — needs two separate hosts)
+
+Replication forwards every mutating call to peer node(s) so their
+nftables state stays in sync. Testing it meaningfully needs two
+genuinely independent hosts (or VMs/network namespaces), each with its
+own nftables ruleset — two `purwabaya serve` processes on the *same*
+host would both mutate the exact same shared kernel ruleset (there's
+only one nftables ruleset per network namespace), so a same-host test
+doesn't actually exercise this; the "replica" apply would just collide
+with whatever the "primary" already wrote to the identical table.
+
+Below, `PRIMARY_HOST` = `192.168.8.90` (the server used in Tests 1-16),
+`REPLICA_HOST` = a second machine/VM's address — substitute your own.
+
+### Start the replica first (on REPLICA_HOST)
+```bash
+sudo ./purwabaya serve --node-id replica1
+```
+
+### Start the primary (on PRIMARY_HOST), pointed at the replica
+```bash
+sudo ./purwabaya serve --replicas http://REPLICA_HOST:8080 --mode eventual --node-id primary
+```
+
+### 1. Basic replication
+```bash
+curl -X POST http://192.168.8.90:8080/api/v1/session
+export SID="<paste_session_id_here>"
+
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-block \
+  -H "X-Session-Id: $SID" \
+  -H "Content-Type: application/json" \
+  -d '{"public_ip":"192.168.8.98","local_ip":"10.10.0.11","user_id":106}'
+# => {"sequence": N}
+
+curl -H "X-Session-Id: $SID" http://REPLICA_HOST:8080/api/v1/assigned
+```
+
+**Expected result:** `192.168.8.98` shows up on the replica too, with the
+same `sequence`/ID the primary generated (`X-Assigned-Id` keeps them in
+sync). The same `$SID` works on the replica without minting a separate
+session there — `X-Session-Id` is presence-only, not real auth.
+
+### 2. Loop prevention
+
+Configure the replica with its own `--replicas http://PRIMARY_HOST:8080`
+(pointing back at the primary) and repeat an assign on the primary. It
+must **not** bounce back and forth forever — the replica sees
+`X-Replicated-From` on the forwarded request and skips re-forwarding it.
+
+### 3. Eventual mode: failure + resync
+```bash
+# stop the replica process, then on the primary:
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-block \
+  -H "X-Session-Id: $SID" \
+  -H "Content-Type: application/json" \
+  -d '{"public_ip":"192.168.8.99","local_ip":"10.10.0.12","user_id":107}'
+# primary still returns 200 immediately — eventual mode never blocks on the peer
+
+curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/sync-status
+```
+
+**Expected result:** a pending entry for `http://REPLICA_HOST:8080` with
+`attempts` exhausted and a `last_error`.
+
+```bash
+# restart the replica process, then:
+curl -X POST http://192.168.8.90:8080/api/v1/resync \
+  -H "X-Session-Id: $SID" \
+  -H "Content-Type: application/json" \
+  -d '{"replica":"http://REPLICA_HOST:8080"}'
+
+curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/sync-status
+```
+
+**Expected result:** resync returns `{"status": "ok"}`, and the pending
+entry from the previous step is gone from `sync-status` afterward.
+
+### 4. Strict mode: a replica failure blocks the primary too
+```bash
+# restart the primary with --mode strict, stop the replica, then:
+curl -X POST http://192.168.8.90:8080/api/v1/assign/host-block \
+  -H "X-Session-Id: $SID" \
+  -H "Content-Type: application/json" \
+  -d '{"public_ip":"192.168.8.100","local_ip":"10.10.0.13","user_id":108}'
+```
+
+**Expected result:** `502` with `{"error": "...", "code":
+"ERR_REPLICA_SYNC"}` — unlike eventual mode, a failed replica push fails
+the primary's own call too.
+
+---
+
+## Test 18: Billing checkpoint restore (`POST /billing/restore`)
+
+Restore normally only happens once, automatically, at `serve` startup
+(`billingCounter.Restore(*checkpointPath)`). This endpoint re-triggers it
+on demand, on an already-running server, always from the server's
+configured `--checkpoint-path` — the request body can't override it.
+
+```bash
+# Let at least one checkpoint interval pass first so the file exists
+# (default every 60s, or pass a shorter --checkpoint-interval to serve).
+ls -la /mnt/nvme/billing/checkpoint.gob
+
+curl -X POST http://192.168.8.90:8080/api/v1/billing/restore \
+  -H "X-Session-Id: $SID"
+```
+
+**Expected result:**
+```json
+{
+  "status": "ok"
+}
+```
+
+**Expected result (restore replaces, doesn't merge):** `GET /billing`
+right after should reflect exactly what's in `checkpoint.gob` — if any
+egress accumulated in memory since the last checkpoint write hadn't been
+flushed to disk yet, this call throws that unflushed portion away.
+
+```bash
+# Error case: point --checkpoint-path at a corrupt/unreadable file, restart
+# serve so the flag takes effect, then call restore again
+curl -X POST http://192.168.8.90:8080/api/v1/billing/restore \
+  -H "X-Session-Id: $SID"
+```
+
+**Expected result:**
+```json
+{
+  "error": "restore checkpoint: restore: decode ...: ...",
+  "code": "ERR_INTERNAL"
+}
+```
+
+---
+
 ## Cleanup
 
 ```bash
 # Deassign all remaining IPs
-curl -H "X-Session-Id: $SID" http://localhost:8080/api/v1/assigned
+curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/assigned
 # Note the sequences (assignment ids) and deassign each one
 
-curl -X POST http://localhost:8080/api/v1/deassign \
+curl -X POST http://192.168.8.90:8080/api/v1/deassign \
   -H "X-Session-Id: $SID" \
   -H "Content-Type: application/json" \
   -d '{"sequence":<SEQUENCE>}'
@@ -455,3 +593,5 @@ sudo rm -f /mnt/nvme/billing/checkpoint.gob
 | 14 | Unknown sequence | POST | Returns ERR_NOT_FOUND — "sequence N not found" (RuleMapping lookup, not Manager) |
 | 15 | Deassign same sequence twice | POST | Second call 404s — RuleMapping entry removed after first success |
 | 16 | `/billing` | GET | Returns per-user_id egress totals; `?user_id=N` filters; invalid `user_id` returns ERR_INVALID_PARAM |
+| 17 | `--replicas`/`/sync-status`/`/resync` | POST/GET | Replica gets the same ID; no re-forward loop; eventual mode fails soft + resyncs; strict mode fails the primary too. Needs two separate hosts. |
+| 18 | `/billing/restore` | POST | Reloads ledger from `--checkpoint-path` on demand; replaces (doesn't merge) in-memory data; corrupt file returns ERR_INTERNAL |

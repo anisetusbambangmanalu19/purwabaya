@@ -22,23 +22,28 @@ import (
 )
 
 type Server struct {
-	mgr     *manager.Manager
-	repl    replication.Replicator
-	logger  *log.Logger
-	mapping *billing.RuleMapping
-	billing *billing.Counter
+	mgr            *manager.Manager
+	repl           replication.Replicator
+	logger         *log.Logger
+	mapping        *billing.RuleMapping
+	billing        *billing.Counter
+	checkpointPath string
 }
 
 // New builds a Server. logger may be nil, in which case requests are
 // logged to stderr (see auditlog.Open, which callers typically use to
 // build this logger from --log-file). billingCounter is the ledger
 // populated by the egress collect loop (dev plan Fase 1) — GET /billing
-// reads from it.
-func New(mgr *manager.Manager, repl replication.Replicator, logger *log.Logger, billingCounter *billing.Counter) *Server {
+// reads from it. checkpointPath is the same file the billing checkpoint
+// loop writes to and cmdServe restores from at startup — POST
+// /billing/restore re-reads it on demand, always from this configured
+// path rather than one supplied by the caller (the HTTP API never takes
+// an arbitrary filesystem path from a request body).
+func New(mgr *manager.Manager, repl replication.Replicator, logger *log.Logger, billingCounter *billing.Counter, checkpointPath string) *Server {
 	if logger == nil {
 		logger = log.New(os.Stderr, "", log.LstdFlags)
 	}
-	s := &Server{mgr: mgr, repl: repl, logger: logger, mapping: billing.NewRuleMapping(), billing: billingCounter}
+	s := &Server{mgr: mgr, repl: repl, logger: logger, mapping: billing.NewRuleMapping(), billing: billingCounter, checkpointPath: checkpointPath}
 	s.rebuildMapping()
 	return s
 }
@@ -105,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/sync-status", s.handleSyncStatus)
 	mux.HandleFunc("POST /api/v1/resync", s.handleResync)
 	mux.HandleFunc("GET /api/v1/billing", s.handleGetBilling)
+	mux.HandleFunc("POST /api/v1/billing/restore", s.handleBillingRestore)
 
 	return loggingMiddleware(s.logger, sessionMiddleware(mux))
 }
@@ -410,6 +416,21 @@ func (s *Server) handleGetBilling(w http.ResponseWriter, r *http.Request) {
 		out = append(out, billingSummary{UserID: uid, BytesEgress: totals[uid]})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handleBillingRestore re-reads the billing checkpoint file at the
+// server's configured --checkpoint-path on demand — the same file
+// cmdServe already restores from once, automatically, at startup
+// (billingCounter.Restore). This replaces the in-memory ledger wholesale
+// with whatever's in the file (not a merge), so anything accumulated in
+// memory since the last checkpoint write is lost if it wasn't checkpointed
+// yet — a deliberate, caller-triggered action, not something done lightly.
+func (s *Server) handleBillingRestore(w http.ResponseWriter, r *http.Request) {
+	if err := s.billing.Restore(s.checkpointPath); err != nil {
+		writeErrorCode(w, http.StatusInternalServerError, "ERR_INTERNAL", "restore checkpoint: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, statusResponse(""))
 }
 
 // --- Rate limiting & logging ---
