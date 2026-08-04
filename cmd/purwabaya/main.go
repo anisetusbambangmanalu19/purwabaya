@@ -140,7 +140,7 @@ nft(8) script to a temp .conf for review, without touching the live ruleset):
   rate-limit             --public-ip IP --rate N --burst N [--dry-run]
   logging                --public-ip IP --enabled true|false [--dry-run]
   serve                  [--addr :8080] [--replicas host1,host2] [--mode eventual|strict] [--node-id name]
-                         [--counter-interval 60s] [--no-counters] [--influxdb URL]
+                         [--counter-interval 60s] [--no-counters]
                          [--checkpoint-path /mnt/nvme/billing/checkpoint.gob] [--checkpoint-interval 60s]
                          [--arp-proxy-iface eth0] [--arp-proxy-interval 30s]
                          [--pipe-snapshot-path /mnt/nvme/pipelog/snapshot.gob] [--pipe-snapshot-interval 60s]
@@ -347,7 +347,6 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	nodeID := fs.String("node-id", "primary", "this node's identifier (X-Replicated-From)")
 	counterInterval := fs.Duration("counter-interval", counter.DefaultInterval, "counter polling interval")
 	noCounters := fs.Bool("no-counters", false, "disable counter collection")
-	influxURL := fs.String("influxdb", "", "InfluxDB write URL (e.g., http://localhost:8086/write?db=purwabaya)")
 	checkpointPath := fs.String("checkpoint-path", billing.DefaultCheckpointPath, "billing checkpoint file path")
 	checkpointInterval := fs.Duration("checkpoint-interval", billing.DefaultCheckpointInterval, "billing checkpoint interval")
 	arpProxyIface := fs.String("arp-proxy-iface", "", "interface to answer ARP on for managed public IPs (empty disables, requires CAP_NET_RAW)")
@@ -383,7 +382,6 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 		coll = counter.New(counter.Config{
 			Interval:   *counterInterval,
 			OutputPath: counter.DefaultOutputPath,
-			InfluxURL:  *influxURL,
 		}, logger)
 		coll.Start()
 	}

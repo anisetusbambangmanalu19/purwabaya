@@ -74,8 +74,7 @@ Package responsibilities:
 - `internal/counter` — background daemon (`serve` only, opt out with
   `--no-counters`) that polls per-IP nftables counters on `--counter-interval`
   (default 60s) and writes them as JSONL to the fixed
-  `counter.DefaultOutputPath` (`/var/log/purwabaya/counters.json`), and/or
-  pushes them to InfluxDB line protocol via `--influxdb URL`.
+  `counter.DefaultOutputPath` (`/var/log/purwabaya/counters.json`).
 - `cmd/purwabaya` — CLI entrypoint, one subcommand per HTTP endpoint.
 
 ### nftables layout (see internal/nftx/render.go for exact rule text)

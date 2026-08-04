@@ -229,10 +229,6 @@ sudo ./purwabaya serve --counter-interval 5s
 
 - `--counter-interval` (default `60s`) — polling interval.
 - `--no-counters` — disable collection entirely (no file is created).
-- `--influxdb URL` — also push each poll to InfluxDB via line protocol
-  (`ip_counters,public_ip=<ip> packets=<n>i,bytes=<n>i <timestamp_ns>`), e.g.
-  `--influxdb "http://localhost:8086/write?db=purwabaya"`. The JSONL file is
-  still written when this is set — the two outputs aren't mutually exclusive.
 
 ### ARP proxy
 

@@ -4,8 +4,7 @@
 package counter // import "equnix.asia/purwabaya/internal/counter"
 
 Package counter implements a background daemon that periodically reads nftables
-per-IP counters and appends them to a JSON Lines file and/or pushes them to
-InfluxDB.
+per-IP counters and appends them to a JSON Lines file.
 
 CONSTANTS
 
@@ -35,7 +34,6 @@ func (c *Collector) Stop()
 type Config struct {
 	Interval   time.Duration // polling interval (default 60s)
 	OutputPath string        // output file path (default /var/log/purwabaya/counters.json)
-	InfluxURL  string        // InfluxDB write URL (e.g., http://localhost:8086/write?db=purwabaya)
 }
     Config holds the collector configuration.
 
