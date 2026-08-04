@@ -547,6 +547,10 @@ func bootstrapReplicas(m *manager.Manager, repl replication.Replicator, peers []
 
 		for _, a := range sum.Assignments {
 			path, body := assignOperationFor(a)
+			if path == "" {
+				logger.Printf("bootstrap: unknown assignment type %q for id %d, skipping", a.Type, a.ID)
+				continue
+			}
 			ops = append(ops, replication.Operation{
 				Method: "POST", Path: path, Body: body,
 				SessionID: bootstrapSessionID, AssignedID: a.ID,
@@ -600,9 +604,13 @@ func bootstrapReplicas(m *manager.Manager, repl replication.Replicator, peers []
 }
 
 // assignOperationFor builds the request body an assign endpoint expects
-// for a already-existing Assignment, so it can be replayed verbatim to a
+// for an already-existing Assignment, so it can be replayed verbatim to a
 // peer (see assignRequest in internal/httpapi/server.go — field names
-// must match).
+// must match). Returns path == "" for any model.AssignmentType it doesn't
+// recognize (defensive — every value the type can currently hold is
+// handled below, but callers must still check rather than assume a
+// non-empty path, since nothing statically guarantees this switch stays
+// exhaustive as the type evolves).
 func assignOperationFor(a model.Assignment) (path string, body []byte) {
 	req := map[string]any{
 		"public_ip": a.PublicIP,
@@ -619,6 +627,8 @@ func assignOperationFor(a model.Assignment) (path string, body []byte) {
 		req["public_port"] = a.PublicPort
 		req["local_port"] = a.LocalPort
 		req["proto"] = a.Proto
+	default:
+		return "", nil
 	}
 	body, _ = json.Marshal(req)
 	return path, body

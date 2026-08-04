@@ -21,7 +21,10 @@ const DefaultCheckpointInterval = 60 * time.Second
 // Ditulis ke file sementara di direktori yang sama dulu, baru di-rename
 // secara atomic ke path aslinya — jadi kalau penulisan gagal di tengah
 // jalan (disk penuh, dll), checkpoint yang lama (kalau ada) tetap utuh,
-// nggak ke-overwrite jadi setengah/korup.
+// nggak ke-overwrite jadi setengah/korup. Direktorinya dibikin otomatis
+// kalau belum ada (os.MkdirAll) — sebelumnya fresh deployment yang belum
+// punya --checkpoint-path's directory akan gagal terus tiap tick tanpa
+// pernah kesimpen sama sekali, cuma ke-log tanpa ada yang sadar.
 func (c *Counter) Checkpoint(path string) error {
 	c.mu.RLock()
 	snapshot := make([]EgressRecord, len(c.data))
@@ -29,6 +32,9 @@ func (c *Counter) Checkpoint(path string) error {
 	c.mu.RUnlock()
 
 	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("checkpoint: create directory %s: %w", dir, err)
+	}
 	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("checkpoint: create temp file in %s: %w", dir, err)

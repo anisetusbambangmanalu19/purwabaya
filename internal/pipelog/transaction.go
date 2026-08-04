@@ -4,6 +4,7 @@ import (
 	"encoding/gob"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // DefaultTransactionPath is the default finished-pipe transaction log
@@ -24,7 +25,15 @@ type TransactionLog struct {
 // safety net, so a failure here is deliberately left for the caller to
 // treat as fatal — there's no "just start with an empty ledger" fallback
 // that makes sense for a log whose whole point is never losing an entry.
+// The parent directory is created if missing (same as nftx.Backup) —
+// O_CREATE only creates the file itself, not any missing directory
+// component, and there's no reason a fresh deployment that hasn't
+// pre-created --pipe-transaction-path's directory should fail to start
+// over that alone.
 func OpenTransactionLog(path string) (*TransactionLog, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, fmt.Errorf("pipelog: create directory for %s: %w", path, err)
+	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		return nil, fmt.Errorf("pipelog: open transaction log %s: %w", path, err)

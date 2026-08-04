@@ -39,6 +39,7 @@ func StartJournalTail(tracker *Tracker, txLog *TransactionLog) (stop func(), err
 		return nil, fmt.Errorf("pipelog: journalctl stdout pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
+		stdout.Close() // Start failed, so Wait will never run to close this for us
 		return nil, fmt.Errorf("pipelog: start journalctl: %w", err)
 	}
 

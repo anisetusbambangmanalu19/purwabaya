@@ -121,11 +121,15 @@ type TransactionLog struct {
 
 func OpenTransactionLog(path string) (*TransactionLog, error)
     OpenTransactionLog opens (creating if needed) an append-only file at path
-    and wraps it in a single long-lived gob.Encoder. Unlike the snapshot,
-    this is meant to be a durable append log rather than a safety net, so a
-    failure here is deliberately left for the caller to treat as fatal — there's
-    no "just start with an empty ledger" fallback that makes sense for a log
-    whose whole point is never losing an entry.
+    and wraps it in a single long-lived gob.Encoder. Unlike the snapshot, this
+    is meant to be a durable append log rather than a safety net, so a failure
+    here is deliberately left for the caller to treat as fatal — there's no
+    "just start with an empty ledger" fallback that makes sense for a log whose
+    whole point is never losing an entry. The parent directory is created if
+    missing (same as nftx.Backup) — O_CREATE only creates the file itself, not
+    any missing directory component, and there's no reason a fresh deployment
+    that hasn't pre-created --pipe-transaction-path's directory should fail to
+    start over that alone.
 
 func (l *TransactionLog) Append(tx Transaction) error
     Append encodes tx and writes it to the log. gob's encoder writes type

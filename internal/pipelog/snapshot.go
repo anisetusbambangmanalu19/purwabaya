@@ -24,6 +24,9 @@ func (t *Tracker) Checkpoint(path string) error {
 	snapshot := t.LivePipes()
 
 	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("pipelog checkpoint: create directory %s: %w", dir, err)
+	}
 	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("pipelog checkpoint: create temp file in %s: %w", dir, err)

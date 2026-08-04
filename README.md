@@ -216,6 +216,32 @@ removes state a peer has that the primary doesn't. A replica that's
 diverged enough to have stale extra state should still be rebuilt from
 scratch, same as with Resync.
 
+### Billing checkpoint
+
+`serve` maintains an in-memory egress ledger (per-user accumulated bytes,
+`GET /billing`) and periodically dumps it to disk as a gob snapshot — a
+safety net against losing accumulated egress on a restart, not the
+source of truth (the live nftables counters are, per assignment):
+
+```sh
+sudo ./purwabaya serve \
+  --checkpoint-path /mnt/nvme/billing/checkpoint.gob --checkpoint-interval 60s
+```
+
+- `--checkpoint-path` (default `/mnt/nvme/billing/checkpoint.gob`) —
+  where the snapshot is written/read. The directory is created
+  automatically if it doesn't exist yet.
+- `--checkpoint-interval` (default `60s`) — how often the background
+  loop writes a fresh snapshot.
+- Restored automatically at startup, before the HTTP server starts
+  accepting traffic — a missing file is a fresh start (not an error); a
+  corrupt/unreadable one is logged and non-fatal, starting with an empty
+  ledger, same tolerant posture as everything else here.
+- `POST /billing/restore` re-triggers a restore on demand against an
+  already-running server, always from the configured `--checkpoint-path`
+  (see the HTTP API table above) — replaces the in-memory ledger
+  wholesale, not a merge.
+
 ### Counters
 
 `serve` runs a background collector (`internal/counter`) that polls every

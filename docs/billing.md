@@ -32,7 +32,10 @@ func (c *Counter) Checkpoint(path string) error
     ke file sementara di direktori yang sama dulu, baru di-rename secara atomic
     ke path aslinya — jadi kalau penulisan gagal di tengah jalan (disk penuh,
     dll), checkpoint yang lama (kalau ada) tetap utuh, nggak ke-overwrite jadi
-    setengah/korup.
+    setengah/korup. Direktorinya dibikin otomatis kalau belum ada (os.MkdirAll)
+    — sebelumnya fresh deployment yang belum punya --checkpoint-path's directory
+    akan gagal terus tiap tick tanpa pernah kesimpen sama sekali, cuma ke-log
+    tanpa ada yang sadar.
 
 func (c *Counter) CollectEgress() error
     CollectEgress polls the live per-assignment egress counters and folds
