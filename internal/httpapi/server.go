@@ -55,14 +55,27 @@ func New(mgr *manager.Manager, repl replication.Replicator, logger *log.Logger, 
 // the kernel ruleset — the mapping just forgot about it. A load failure
 // here (e.g. nft not ready yet) is logged, not fatal, same as the billing
 // checkpoint restore.
+//
+// Uses LoadHandles (one bulk `nft -j list table` pass) rather than calling
+// storeRuleMapping/FindAssignmentHandle per assignment — the latter would
+// re-list the whole ruleset once per assignment, N+1 `nft` invocations at
+// startup instead of 2, for state that's all sitting in one JSON payload
+// already.
 func (s *Server) rebuildMapping() {
 	st, err := nftx.LoadState()
 	if err != nil {
 		s.logger.Printf("rebuild rule mapping: load state: %v", err)
 		return
 	}
+	h, err := nftx.LoadHandles()
+	if err != nil {
+		s.logger.Printf("rebuild rule mapping: load handles: %v", err)
+		return
+	}
 	for _, a := range st.Assignments {
-		s.storeRuleMapping(a.ID, a.UserID)
+		if handle := h.ByAssignment[a.ID].DNAT; handle != 0 {
+			s.storeRuleMappingHandle(a.ID, a.UserID, handle)
+		}
 	}
 }
 
@@ -78,6 +91,13 @@ func (s *Server) storeRuleMapping(sequence int32, userID int32) {
 	if err != nil || !ok {
 		return
 	}
+	s.storeRuleMappingHandle(sequence, userID, handle)
+}
+
+// storeRuleMappingHandle is the shared tail end of storeRuleMapping (single
+// freshly-created assignment, handle looked up on demand) and rebuildMapping
+// (many pre-existing assignments, handles already loaded in bulk).
+func (s *Server) storeRuleMappingHandle(sequence int32, userID int32, handle uint64) {
 	s.mapping.Store(uint64(sequence), billing.RuleHandle{
 		UserID: userID,
 		Table:  nftx.NatTable,
