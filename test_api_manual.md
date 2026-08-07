@@ -6,16 +6,15 @@ Run these commands step by step to test the HTTP API.
 
 ## Setup
 
-### Create the billing checkpoint directory
+### (Optional) Create the billing checkpoint directory ahead of time
 ```bash
 sudo mkdir -p /mnt/nvme/billing
 ```
 
 **Expected result:**
-> No output. Needed before starting `serve` — `Restore()` at startup tolerates
-> a missing directory (treated as fresh start), but the checkpoint loop's
-> periodic write (default every 60s) fails every interval if the directory
-> doesn't exist yet.
+> No output. Not actually required anymore — `OpenCheckpointLog` creates
+> the directory automatically if it's missing — but doing it upfront
+> means the very first checkpoint write doesn't have to.
 
 ### Build and start server
 ```bash
@@ -250,7 +249,50 @@ curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/assigned | python3 
 
 ---
 
-## Test 11: Deassign
+## Test 11: GET /billing
+
+```bash
+curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/billing
+```
+
+**Expected result (array of per-user totals, sorted by user_id; only populated once the egress collect loop has run at least once — see `--counter-interval` on `serve`):**
+```json
+[
+  {"user_id": 101, "bytes_egress": 0},
+  {"user_id": 102, "bytes_egress": 0}
+]
+```
+
+### Filtered by a single user_id
+```bash
+curl -H "X-Session-Id: $SID" "http://192.168.8.90:8080/api/v1/billing?user_id=101"
+```
+
+**Expected result:**
+```json
+[
+  {"user_id": 101, "bytes_egress": 0}
+]
+```
+
+### Invalid user_id (error case)
+```bash
+curl -H "X-Session-Id: $SID" "http://192.168.8.90:8080/api/v1/billing?user_id=notanumber"
+```
+
+**Expected result:**
+```json
+{
+  "error": "invalid user_id: notanumber",
+  "code": "ERR_INVALID_PARAM"
+}
+```
+
+> Note: `bytes_egress` reads 0 until real egress traffic actually flows through an assigned IP and the collect loop (`billingCounter.StartEgressCollectLoop`, same interval as `--counter-interval`) polls it — the named nftables counter itself (`egress_<sequence>`) can be inspected directly with `sudo nft list counter ip purwabaya_filter egress_<sequence>` for a quicker sanity check that traffic is being counted at all.
+
+---
+
+## Test 12: Deassign
 
 ```bash
 # Deassign port assignment (sequence 3, from Test 3's response)
@@ -270,7 +312,7 @@ curl -X POST http://192.168.8.90:8080/api/v1/deassign \
 
 ---
 
-## Test 12: Missing session ID (error case)
+## Test 13: Missing session ID (error case)
 
 ```bash
 curl -X POST http://192.168.8.90:8080/api/v1/assign/host-passthru \
@@ -288,7 +330,7 @@ curl -X POST http://192.168.8.90:8080/api/v1/assign/host-passthru \
 
 ---
 
-## Test 13: Invalid IP (error case)
+## Test 14: Invalid IP (error case)
 
 ```bash
 curl -X POST http://192.168.8.90:8080/api/v1/assign/host-passthru \
@@ -307,7 +349,7 @@ curl -X POST http://192.168.8.90:8080/api/v1/assign/host-passthru \
 
 ---
 
-## Test 14: Not found (error case)
+## Test 15: Not found (error case)
 
 ```bash
 curl -X POST http://192.168.8.90:8080/api/v1/deassign \
@@ -326,7 +368,7 @@ curl -X POST http://192.168.8.90:8080/api/v1/deassign \
 
 ---
 
-## Test 15: Deassigning the same sequence twice (RuleMapping cleanup check)
+## Test 16: Deassigning the same sequence twice (RuleMapping cleanup check)
 
 ```bash
 # Assign, note the returned sequence
@@ -370,50 +412,99 @@ curl -X POST http://192.168.8.90:8080/api/v1/deassign \
 
 ---
 
-## Test 16: GET /billing
+## Test 17: Allow ping only (`/assign/port` with `proto=icmp`)
+
+Whitelist/blacklist can't scope to ICMP specifically — `ACLEntry` has no
+`proto` field, so a port-scoped ACL entry only ever renders as tcp+udp
+(`portMatches` in `internal/nftx/render.go`), and a `port: 0` entry opens
+*everything*, not just ping. The only precise way to allow just ICMP is a
+port-type assignment with `proto: "icmp"` — `public_port`/`local_port`
+must both be `0` (icmp has no ports).
 
 ```bash
-curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/billing
-```
-
-**Expected result (array of per-user totals, sorted by user_id; only populated once the egress collect loop has run at least once — see `--counter-interval` on `serve`):**
-```json
-[
-  {"user_id": 101, "bytes_egress": 0},
-  {"user_id": 102, "bytes_egress": 0}
-]
-```
-
-### Filtered by a single user_id
-```bash
-curl -H "X-Session-Id: $SID" "http://192.168.8.90:8080/api/v1/billing?user_id=101"
-```
-
-**Expected result:**
-```json
-[
-  {"user_id": 101, "bytes_egress": 0}
-]
-```
-
-### Invalid user_id (error case)
-```bash
-curl -H "X-Session-Id: $SID" "http://192.168.8.90:8080/api/v1/billing?user_id=notanumber"
+curl -X POST http://192.168.8.90:8080/api/v1/assign/port \
+  -H "X-Session-Id: $SID" \
+  -H "Content-Type: application/json" \
+  -d '{"public_ip":"192.168.8.102","public_port":0,"local_ip":"10.10.0.15","local_port":0,"proto":"icmp","user_id":110}'
 ```
 
 **Expected result:**
 ```json
 {
-  "error": "invalid user_id: notanumber",
-  "code": "ERR_INVALID_PARAM"
+  "sequence": N
 }
 ```
 
-> Note: `bytes_egress` reads 0 until real egress traffic actually flows through an assigned IP and the collect loop (`billingCounter.StartEgressCollectLoop`, same interval as `--counter-interval`) polls it — the named nftables counter itself (`egress_<sequence>`) can be inspected directly with `sudo nft list counter ip purwabaya_filter egress_<sequence>` for a quicker sanity check that traffic is being counted at all.
+```bash
+# Verify the rendered rules directly
+sudo nft list table ip purwabaya_nat | grep icmp
+sudo nft list table ip purwabaya_filter | grep icmp
+```
+
+**Expected result:** one `ip protocol icmp dnat to 10.10.0.15` line in
+`purwabaya_nat`'s `prerouting` chain, one `ip protocol icmp snat to
+192.168.8.102` in `postrouting`, and one `ip protocol icmp accept` in
+`purwabaya_filter`'s `inbound` chain — no port match on any of them.
+
+```bash
+# From a real client that can route to 192.168.8.102:
+ping -c 3 192.168.8.102
+```
+
+**Expected result:** replies come back — DNAT forwards the echo request
+to `10.10.0.15` (which must itself actually respond to ICMP), SNAT
+rewrites the reply's source back to `192.168.8.102` so it looks like it
+came from the public IP.
 
 ---
 
-## Test 17: Replication (`--replicas`, "mainwall" peers — needs two separate hosts)
+## Test 18: Billing checkpoint restore (`POST /billing/restore`)
+
+Restore normally only happens once, automatically, at `serve` startup
+(`billingCounter.Restore(*checkpointPath)`). This endpoint re-triggers it
+on demand, on an already-running server, always from the server's
+configured `--checkpoint-path` — the request body can't override it.
+
+```bash
+# Let at least one checkpoint interval pass first so the file exists
+# (default every 1h — pass a much shorter --checkpoint-interval to serve
+# for this test, e.g. 5s, so you don't have to wait an hour).
+ls -la /mnt/nvme/billing/checkpoint.gob
+
+curl -X POST http://192.168.8.90:8080/api/v1/billing/restore \
+  -H "X-Session-Id: $SID"
+```
+
+**Expected result:**
+```json
+{
+  "status": "ok"
+}
+```
+
+**Expected result (restore replaces, doesn't merge):** `GET /billing`
+right after should reflect exactly what's in `checkpoint.gob` — if any
+egress accumulated in memory since the last checkpoint write hadn't been
+flushed to disk yet, this call throws that unflushed portion away.
+
+```bash
+# Error case: point --checkpoint-path at a corrupt/unreadable file, restart
+# serve so the flag takes effect, then call restore again
+curl -X POST http://192.168.8.90:8080/api/v1/billing/restore \
+  -H "X-Session-Id: $SID"
+```
+
+**Expected result:**
+```json
+{
+  "error": "restore checkpoint: restore: decode ...: ...",
+  "code": "ERR_INTERNAL"
+}
+```
+
+---
+
+## Test 19: Replication (`--replicas`, "mainwall" peers — needs two separate hosts)
 
 Replication forwards every mutating call to peer node(s) so their
 nftables state stays in sync. Testing it meaningfully needs two
@@ -551,97 +642,6 @@ the primary's own call too.
 
 ---
 
-## Test 18: Billing checkpoint restore (`POST /billing/restore`)
-
-Restore normally only happens once, automatically, at `serve` startup
-(`billingCounter.Restore(*checkpointPath)`). This endpoint re-triggers it
-on demand, on an already-running server, always from the server's
-configured `--checkpoint-path` — the request body can't override it.
-
-```bash
-# Let at least one checkpoint interval pass first so the file exists
-# (default every 60s, or pass a shorter --checkpoint-interval to serve).
-ls -la /mnt/nvme/billing/checkpoint.gob
-
-curl -X POST http://192.168.8.90:8080/api/v1/billing/restore \
-  -H "X-Session-Id: $SID"
-```
-
-**Expected result:**
-```json
-{
-  "status": "ok"
-}
-```
-
-**Expected result (restore replaces, doesn't merge):** `GET /billing`
-right after should reflect exactly what's in `checkpoint.gob` — if any
-egress accumulated in memory since the last checkpoint write hadn't been
-flushed to disk yet, this call throws that unflushed portion away.
-
-```bash
-# Error case: point --checkpoint-path at a corrupt/unreadable file, restart
-# serve so the flag takes effect, then call restore again
-curl -X POST http://192.168.8.90:8080/api/v1/billing/restore \
-  -H "X-Session-Id: $SID"
-```
-
-**Expected result:**
-```json
-{
-  "error": "restore checkpoint: restore: decode ...: ...",
-  "code": "ERR_INTERNAL"
-}
-```
-
----
-
-## Test 19: Allow ping only (`/assign/port` with `proto=icmp`)
-
-Whitelist/blacklist can't scope to ICMP specifically — `ACLEntry` has no
-`proto` field, so a port-scoped ACL entry only ever renders as tcp+udp
-(`portMatches` in `internal/nftx/render.go`), and a `port: 0` entry opens
-*everything*, not just ping. The only precise way to allow just ICMP is a
-port-type assignment with `proto: "icmp"` — `public_port`/`local_port`
-must both be `0` (icmp has no ports).
-
-```bash
-curl -X POST http://192.168.8.90:8080/api/v1/assign/port \
-  -H "X-Session-Id: $SID" \
-  -H "Content-Type: application/json" \
-  -d '{"public_ip":"192.168.8.102","public_port":0,"local_ip":"10.10.0.15","local_port":0,"proto":"icmp","user_id":110}'
-```
-
-**Expected result:**
-```json
-{
-  "sequence": N
-}
-```
-
-```bash
-# Verify the rendered rules directly
-sudo nft list table ip purwabaya_nat | grep icmp
-sudo nft list table ip purwabaya_filter | grep icmp
-```
-
-**Expected result:** one `ip protocol icmp dnat to 10.10.0.15` line in
-`purwabaya_nat`'s `prerouting` chain, one `ip protocol icmp snat to
-192.168.8.102` in `postrouting`, and one `ip protocol icmp accept` in
-`purwabaya_filter`'s `inbound` chain — no port match on any of them.
-
-```bash
-# From a real client that can route to 192.168.8.102:
-ping -c 3 192.168.8.102
-```
-
-**Expected result:** replies come back — DNAT forwards the echo request
-to `10.10.0.15` (which must itself actually respond to ICMP), SNAT
-rewrites the reply's source back to `192.168.8.102` so it looks like it
-came from the public IP.
-
----
-
 ## Test 20: TCP pipe logging (`--pipe-snapshot-path`/`--pipe-transaction-path`)
 
 Needs a real kernel and `journalctl` access (run as root, same as
@@ -742,13 +742,13 @@ sudo rm -f /mnt/nvme/billing/checkpoint.gob
 | 8 | `/rate-limit` | POST | Returns `{"status": "ok"}` |
 | 9 | `/logging` | POST | Returns `{"status": "ok"}` |
 | 10 | `/assigned` | GET | Settings reflect rate-limit/logging |
-| 11 | `/deassign` | POST | Request takes `sequence` (was `id`); returns `{"status": "ok", "cascaded": bool}` |
-| 12 | Missing X-Session-Id | POST | Returns ERR_SESSION_REQUIRED |
-| 13 | Invalid IP | POST | Returns ERR_INVALID_PARAM |
-| 14 | Unknown sequence | POST | Returns ERR_NOT_FOUND — "sequence N not found" (RuleMapping lookup, not Manager) |
-| 15 | Deassign same sequence twice | POST | Second call 404s — RuleMapping entry removed after first success |
-| 16 | `/billing` | GET | Returns per-user_id egress totals; `?user_id=N` filters; invalid `user_id` returns ERR_INVALID_PARAM |
-| 17 | `--replicas`/`/sync-status`/`/resync` | POST/GET | Bootstrap replays pre-existing state to a new peer automatically on startup (idempotent, 409-tolerant); replica gets the same ID; no re-forward loop; eventual mode fails soft + resyncs; strict mode fails the primary too. Needs two separate hosts. |
+| 11 | `/billing` | GET | Returns per-user_id egress totals; `?user_id=N` filters; invalid `user_id` returns ERR_INVALID_PARAM |
+| 12 | `/deassign` | POST | Request takes `sequence` (was `id`); returns `{"status": "ok", "cascaded": bool}` |
+| 13 | Missing X-Session-Id | POST | Returns ERR_SESSION_REQUIRED |
+| 14 | Invalid IP | POST | Returns ERR_INVALID_PARAM |
+| 15 | Unknown sequence | POST | Returns ERR_NOT_FOUND — "sequence N not found" (RuleMapping lookup, not Manager) |
+| 16 | Deassign same sequence twice | POST | Second call 404s — RuleMapping entry removed after first success |
+| 17 | `/assign/port` `proto=icmp` | POST | Allows ping only — whitelist/blacklist can't scope to ICMP (no proto field), port=0/port-scoped ACL either opens everything or excludes icmp entirely |
 | 18 | `/billing/restore` | POST | Reloads ledger from `--checkpoint-path` on demand; replaces (doesn't merge) in-memory data; corrupt file returns ERR_INTERNAL |
-| 19 | `/assign/port` `proto=icmp` | POST | Allows ping only — whitelist/blacklist can't scope to ICMP (no proto field), port=0/port-scoped ACL either opens everything or excludes icmp entirely |
+| 19 | `--replicas`/`/sync-status`/`/resync` | POST/GET | Bootstrap replays pre-existing state to a new peer automatically on startup (idempotent, 409-tolerant); replica gets the same ID; no re-forward loop; eventual mode fails soft + resyncs; strict mode fails the primary too. Needs two separate hosts. |
 | 20 | `--pipe-snapshot-path`/`--pipe-transaction-path` | n/a | PWSYN/PWFIN logged on connection open/close; snapshot has live pipes, transaction log gets a record on close; both rules removed on deassign |

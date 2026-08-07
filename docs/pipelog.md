@@ -45,7 +45,7 @@ TYPES
 
 type LivePipe struct {
 	Timestamp int64  // unix time the SYN was observed
-	IPSender  uint32 // client source IP, packed like billing.EgressRecord.IPSender
+	IPSender  uint32 // client source IP, packed as a big-endian uint32
 	PublicIP  uint32
 	SrcPort   uint16
 	DstPort   uint16

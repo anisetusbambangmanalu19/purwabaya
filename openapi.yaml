@@ -349,9 +349,13 @@ paths:
     get:
       tags: [billing]
       summary: >
-        Report accumulated egress bytes per user_id (dev plan §4), from the
-        in-memory billing ledger populated by the egress collect loop.
-        A user_id with more than one assignment has them summed.
+        Report egress bytes since the last checkpoint per user_id (dev
+        plan §4), from the in-memory billing ledger populated by the
+        egress collect loop. Not a lifetime total — each assignment's
+        kernel counter is reset to zero right after being checkpointed,
+        so this reflects the current period only; the full history lives
+        in the append-only checkpoint log on disk. A user_id with more
+        than one assignment has them summed.
       parameters:
         - name: user_id
           in: query

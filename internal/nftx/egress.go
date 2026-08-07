@@ -71,3 +71,29 @@ func LoadEgressCounters() (map[int32]IPCounter, error) {
 	}
 	return out, nil
 }
+
+// ResetEgressCounter zeroes one assignment's named egress counter via
+// `nft reset counter` — an atomic kernel-side read-and-reset, so no
+// traffic counted right up to the reset is lost or double-counted the
+// way a separate list-then-zero would risk. The pre-reset value nft
+// prints is discarded here; callers that need it should read it via
+// LoadEgressCounters first (e.g. to checkpoint it) before resetting.
+//
+// Deliberately scoped to one named counter rather than `nft reset
+// counters table ip purwabaya_filter` (which would reset every counter
+// in the table) — that table also holds the per-IP ingress counter used
+// by internal/counter's JSONL/InfluxDB output, an unrelated feature this
+// must not disturb.
+func ResetEgressCounter(assignmentID int32) error {
+	name := fmt.Sprintf("%s%d", EgressCounterPrefix, assignmentID)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "nft", "reset", "counter", "ip", FilterTable, name)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("nft reset counter ip %s %s: %w: %s", FilterTable, name, err, stderr.String())
+	}
+	return nil
+}

@@ -218,29 +218,56 @@ scratch, same as with Resync.
 
 ### Billing checkpoint
 
-`serve` maintains an in-memory egress ledger (per-user accumulated bytes,
-`GET /billing`) and periodically dumps it to disk as a gob snapshot — a
-safety net against losing accumulated egress on a restart, not the
-source of truth (the live nftables counters are, per assignment):
+`serve` maintains an in-memory egress ledger (one `EgressRecord{Timestamp,
+UserID, BytesEgress, AssignmentID}` per assignment — keyed on
+`AssignmentID`, not `UserID`, since one user can have several
+simultaneous assignments each with their own independent kernel counter;
+`GET /billing` sums them per user) and periodically **appends** a
+timestamped snapshot of it to disk, then **resets every assignment's
+kernel egress counter to zero**. So `BytesEgress`/`GET /billing` is
+**egress since the last checkpoint**, not a lifetime total — each
+`CheckpointEntry` in the log represents one period's traffic, and the
+full history is the sequence of entries in the file, not a single
+ever-growing number:
 
 ```sh
 sudo ./purwabaya serve \
-  --checkpoint-path /mnt/nvme/billing/checkpoint.gob --checkpoint-interval 60s
+  --checkpoint-path /mnt/nvme/billing/checkpoint.gob --checkpoint-interval 1h
 ```
 
 - `--checkpoint-path` (default `/mnt/nvme/billing/checkpoint.gob`) —
-  where the snapshot is written/read. The directory is created
-  automatically if it doesn't exist yet.
-- `--checkpoint-interval` (default `60s`) — how often the background
-  loop writes a fresh snapshot.
+  where the checkpoint log lives. The directory is created automatically
+  if it doesn't exist yet.
+- `--checkpoint-interval` (default `1h`) — how often the background loop
+  appends a fresh snapshot and flushes the counters it just captured
+  (see below) — this is the billing period length, not just a
+  housekeeping cadence, so it defaults to hourly rather than the
+  short/frequent interval it used to be.
+- **Append-only, not overwrite**: every tick adds a new
+  `CheckpointEntry{Timestamp, Records}` to the file rather than replacing
+  the previous one, so the file accumulates a history of what the ledger
+  looked like at each tick — it grows over time (no retention/rotation
+  policy yet, same open question as `internal/pipelog`'s transaction
+  log).
+- **Flush after snapshot**: right after a tick's entry is appended,
+  every assignment it just captured gets its named kernel egress counter
+  reset via `nft reset counter` (one counter at a time, atomic
+  read-then-zero at the kernel level — never `nft reset counters table`,
+  which would also reset the unrelated per-IP ingress counter `internal/counter`
+  uses for its own JSONL/InfluxDB output). If a reset fails for some
+  assignment it's logged and the rest still get reset — the snapshot was
+  already safely written before any reset was attempted, so a reset
+  failure never loses data, at worst it just means that one assignment's
+  next period double-counts a bit of carryover.
 - Restored automatically at startup, before the HTTP server starts
-  accepting traffic — a missing file is a fresh start (not an error); a
-  corrupt/unreadable one is logged and non-fatal, starting with an empty
-  ledger, same tolerant posture as everything else here.
+  accepting traffic — reads every entry in the file and restores from the
+  **last** (most recent) one. A missing file is a fresh start (not an
+  error); a corrupt/unreadable one is logged and non-fatal, starting with
+  an empty ledger, same tolerant posture as everything else here.
 - `POST /billing/restore` re-triggers a restore on demand against an
   already-running server, always from the configured `--checkpoint-path`
   (see the HTTP API table above) — replaces the in-memory ledger
-  wholesale, not a merge.
+  wholesale (from the latest checkpoint entry), not a merge.
 
 ### Counters
 

@@ -141,7 +141,7 @@ nft(8) script to a temp .conf for review, without touching the live ruleset):
   logging                --public-ip IP --enabled true|false [--dry-run]
   serve                  [--addr :8080] [--replicas host1,host2] [--mode eventual|strict] [--node-id name]
                          [--counter-interval 60s] [--no-counters]
-                         [--checkpoint-path /mnt/nvme/billing/checkpoint.gob] [--checkpoint-interval 60s]
+                         [--checkpoint-path /mnt/nvme/billing/checkpoint.gob] [--checkpoint-interval 1h]
                          [--arp-proxy-iface eth0] [--arp-proxy-interval 30s]
                          [--pipe-snapshot-path /mnt/nvme/pipelog/snapshot.gob] [--pipe-snapshot-interval 60s]
                          [--pipe-transaction-path /mnt/nvme/pipelog/transactions.gob]
@@ -409,11 +409,19 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	// failed restore (corrupt/unreadable checkpoint) is logged, not fatal —
 	// the checkpoint is a safety net, not the source of truth, so it must
 	// never block purwabaya's primary NAT/firewall function from starting.
+	// Opening the (append-only) checkpoint log is the same posture: if it
+	// fails, checkpointing is just disabled rather than failing startup.
 	billingCounter := billing.New()
 	if err := billingCounter.Restore(*checkpointPath); err != nil {
 		logger.Printf("billing checkpoint restore failed, starting with an empty ledger: %v", err)
 	}
-	stopCheckpointLoop := billingCounter.StartCheckpointLoop(*checkpointInterval, *checkpointPath)
+	var stopCheckpointLoop func()
+	checkpointLog, err := billing.OpenCheckpointLog(*checkpointPath)
+	if err != nil {
+		logger.Printf("billing checkpoint log open failed, checkpointing disabled: %v", err)
+	} else {
+		stopCheckpointLoop = billingCounter.StartCheckpointLoop(*checkpointInterval, checkpointLog)
+	}
 	stopEgressCollectLoop := billingCounter.StartEgressCollectLoop(*counterInterval)
 
 	// TCP pipe logging (snapshot of live pipes + append-only log of
@@ -493,7 +501,14 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	if arpProxy != nil {
 		arpProxy.Stop()
 	}
-	stopCheckpointLoop()
+	if stopCheckpointLoop != nil {
+		stopCheckpointLoop()
+	}
+	if checkpointLog != nil {
+		if err := checkpointLog.Close(); err != nil {
+			logger.Printf("billing checkpoint log close error: %v", err)
+		}
+	}
 	stopEgressCollectLoop()
 	stopPipeSnapshotLoop()
 	if stopJournalTail != nil {

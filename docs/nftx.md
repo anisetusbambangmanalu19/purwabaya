@@ -149,6 +149,19 @@ func Render(st State) (string, error)
     though callers should already have validated them — this is the last line of
     defense against script injection before the text is fed to `nft -f` as root.
 
+func ResetEgressCounter(assignmentID int32) error
+    ResetEgressCounter zeroes one assignment's named egress counter via `nft
+    reset counter` — an atomic kernel-side read-and-reset, so no traffic
+    counted right up to the reset is lost or double-counted the way a separate
+    list-then-zero would risk. The pre-reset value nft prints is discarded here;
+    callers that need it should read it via LoadEgressCounters first (e.g.
+    to checkpoint it) before resetting.
+
+    Deliberately scoped to one named counter rather than `nft reset counters
+    table ip purwabaya_filter` (which would reset every counter in the table) —
+    that table also holds the per-IP ingress counter used by internal/counter's
+    JSONL/InfluxDB output, an unrelated feature this must not disturb.
+
 func WhitelistScript(ip string, e model.ACLEntry, h Handles) string
     WhitelistScript builds the incremental add-script for one new (non-auto)
     whitelist ACL entry — always anchored at the very end of that IP's block,

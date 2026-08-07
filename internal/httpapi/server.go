@@ -398,12 +398,16 @@ type billingSummary struct {
 	BytesEgress uint64 `json:"bytes_egress"`
 }
 
-// handleGetBilling reports accumulated egress per user_id, aggregated
-// from billing.Counter's records (dev plan §4: "Report berbasis akumulasi
-// per user_id, agregasi dari []EgressRecord"). A user_id with more than
-// one assignment (e.g. same public IP, different ports) has its
-// assignments summed into a single total here. An optional ?user_id=N
-// query narrows the report to just that user.
+// handleGetBilling reports egress since the last checkpoint per
+// user_id, aggregated from billing.Counter's records (dev plan §4:
+// "Report berbasis akumulasi per user_id, agregasi dari []EgressRecord").
+// Not a lifetime total — Counter.Checkpoint resets each assignment's
+// kernel counter to zero right after snapshotting it, so this reflects
+// the current period only; the full history lives in the append-only
+// checkpoint log (see internal/billing/checkpoint.go). A user_id with
+// more than one assignment (e.g. same public IP, different ports) has
+// its assignments summed into a single total here. An optional
+// ?user_id=N query narrows the report to just that user.
 func (s *Server) handleGetBilling(w http.ResponseWriter, r *http.Request) {
 	var filterUserID int32
 	hasFilter := false
