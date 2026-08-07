@@ -1,5 +1,10 @@
 // Package billing implements purwabaya's per-user egress accounting (dev
-// plan §1): an in-memory ledger of accumulated egress bytes.
+// plan §1): an in-memory ledger of egress bytes for the current period.
+// "Current period" since Counter.Checkpoint resets each assignment's
+// kernel counter back to zero right after snapshotting it — BytesEgress
+// is egress since the last checkpoint, not a lifetime running total; the
+// full history lives across entries in the append-only checkpoint log
+// (see checkpoint.go's CheckpointLog), not in this in-memory ledger.
 package billing
 
 import (
@@ -7,14 +12,13 @@ import (
 	"time"
 )
 
-// EgressRecord merepresentasikan satu entri akumulasi egress.
+// EgressRecord merepresentasikan satu entri akumulasi egress untuk
+// periode berjalan (sejak checkpoint terakhir — lihat Counter.Checkpoint).
 type EgressRecord struct {
-	Timestamp    int64  // unix time, waktu update terakhir
 	UserID       int32  // dikirim oleh caller saat assign
-	IPSender     uint32 // IP internal, direduksi/disederhanakan
-	BytesEgress  uint64 // akumulasi total bytes egress
-	Duration     uint32 // detik, total durasi aktif
-	AssignmentID int32  // assignment nftables asal — disambiguasi user_id yang sama di beberapa assignment (mis. satu IP beda port)
+	BytesEgress  uint64 // bytes egress sejak checkpoint terakhir (bukan lifetime total)
+	Timestamp    int64  // unix time, waktu update terakhir
+	AssignmentID int32  // assignment nftables asal — disambiguasi user_id yang sama di beberapa assignment (mis. satu IP beda port); tetap dipertahankan sebagai key Upsert meski gak diekspos, biar billing multi-assignment-per-user gak salah hitung
 }
 
 // Counter menyimpan seluruh EgressRecord di memory.
@@ -32,30 +36,31 @@ func New() *Counter {
 // record if it doesn't exist yet. bytesEgress is the current absolute
 // total read from the kernel counter (named counter objects are
 // cumulative and survive Render's flush/rebuild — see
-// nftx.EgressCounterPrefix), so this overwrites rather than adds a delta.
-// duration is the total seconds since the assignment was first applied
-// (now - Assignment.CreatedAt), also an absolute value recomputed on
-// every call rather than accumulated.
-func (c *Counter) Upsert(assignmentID, userID int32, senderIP uint32, bytesEgress uint64, duration uint32, at time.Time) {
+// nftx.EgressCounterPrefix), so this overwrites rather than adds a
+// delta. That absolute value only ever reflects "since assignment
+// creation" until the first Counter.Checkpoint runs and resets the
+// kernel counter to zero — from then on it's "since the last checkpoint".
+// Matching is keyed on assignmentID, not userID — one user can have
+// multiple simultaneous assignments (e.g. one IP, several ports), each
+// with its own independent kernel counter, so collapsing them to a
+// single per-user record here would silently drop every assignment but
+// the last one CollectEgress happens to poll on a given tick.
+func (c *Counter) Upsert(assignmentID, userID int32, bytesEgress uint64, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	for i := range c.data {
 		if c.data[i].AssignmentID == assignmentID {
-			c.data[i].Timestamp = at.Unix()
 			c.data[i].UserID = userID
-			c.data[i].IPSender = senderIP
 			c.data[i].BytesEgress = bytesEgress
-			c.data[i].Duration = duration
+			c.data[i].Timestamp = at.Unix()
 			return
 		}
 	}
 	c.data = append(c.data, EgressRecord{
-		Timestamp:    at.Unix(),
 		UserID:       userID,
-		IPSender:     senderIP,
 		BytesEgress:  bytesEgress,
-		Duration:     duration,
+		Timestamp:    at.Unix(),
 		AssignmentID: assignmentID,
 	})
 }

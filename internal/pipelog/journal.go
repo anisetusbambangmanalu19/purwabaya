@@ -92,8 +92,8 @@ func handleFin(tracker *Tracker, txLog *TransactionLog, line string) {
 }
 
 // parseTuple extracts the 4-tuple a PWSYN/PWFIN log line carries via the
-// kernel's standard netfilter log fields, packing both IPs the same way
-// billing.EgressRecord.IPSender is packed elsewhere.
+// kernel's standard netfilter log fields, packing both IPs into a uint32
+// the same way LivePipe.IPSender/PublicIP are packed.
 func parseTuple(line string) (ipSender, publicIP uint32, srcPort, dstPort uint16, ok bool) {
 	src := matchOne(srcRe, line)
 	dst := matchOne(dstRe, line)
@@ -120,9 +120,8 @@ func matchOne(re *regexp.Regexp, s string) string {
 	return m[1]
 }
 
-// packIP packs an IPv4 dotted-quad string into a uint32, matching
-// billing/collector.go's ipToUint32. Returns 0 for anything that isn't a
-// valid IPv4 address.
+// packIP packs an IPv4 dotted-quad string into a uint32. Returns 0 for
+// anything that isn't a valid IPv4 address.
 func packIP(ip string) uint32 {
 	v4 := net.ParseIP(ip).To4()
 	if v4 == nil {
