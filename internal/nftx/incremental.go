@@ -7,20 +7,22 @@ import (
 	"equnix.asia/purwabaya/internal/model"
 )
 
-// This file is the incremental counterpart to render.go's full-rebuild
-// Render(): instead of flush+rewrite-everything, each function here
-// returns a small nft(8) script — a handful of add/insert/delete
-// statements — for exactly one mutation. Manager calls LoadHandles() once
-// for validation/anchoring, then one of these, then applyScript. Apply
-// itself (apply.go) is unchanged — it already accepts any valid nft
-// script, full-rebuild or a small delta alike.
+// This file builds the actual nft(8) scripts purwabaya applies: instead
+// of flush+rewrite-everything, each function here returns a small script
+// — a handful of add/insert/delete statements — for exactly one mutation.
+// Manager calls LoadHandles() once for validation/anchoring, then one of
+// these, then applyScript. Apply itself (apply.go) doesn't care either
+// way — it already accepts any valid nft script, a small delta or a full
+// rebuild alike.
 //
-// Insertion anchors (see handles.go's IPHandles) preserve the same
-// per-IP rule ordering Render() produces: ingress-counter, then
-// rate-limit-drop, then blacklist, then accept-all/port-accept, then
-// whitelist, then (always last) the global catchall drop. A new rule for
-// an IP that doesn't have a later-stage rule yet anchors on whatever the
-// next stage's existing handle is, falling back to the catchall — see
+// Insertion anchors (see handles.go's IPHandles) preserve a fixed per-IP
+// rule ordering: ingress-counter, then rate-limit-drop, then blacklist,
+// then accept-all/port-accept, then whitelist, then (always last) the
+// global catchall drop — the same rule-text builders in render.go
+// (ingressCounterRuleText etc.) are used here to keep that ordering and
+// exact text consistent. A new rule for an IP that doesn't have a
+// later-stage rule yet anchors on whatever the next stage's existing
+// handle is, falling back to the catchall — see
 // precedeAcceptAnchor/precedeWhitelistAnchor.
 
 func insertBefore(table, chain string, position uint64, ruleText string) string {

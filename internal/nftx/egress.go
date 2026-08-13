@@ -31,9 +31,11 @@ type jCounterTop struct {
 // LoadEgressCounters reads the named per-assignment egress counter
 // objects (see EgressCounterPrefix in render.go) from the live filter
 // table and returns their current packet/byte totals keyed by assignment
-// ID. Unlike LoadCounters (an anonymous counter embedded in a rule, reset
-// whenever Render flushes the chain), these are named counter objects
-// that survive a full re-render — see egressCounterRule.
+// ID. Unlike LoadCounters (an anonymous counter embedded in a rule), these
+// are named counter objects that survive `flush table` — see
+// egressCounterRule. Both kinds are reset together by ResetAllCounters,
+// the only thing that flushes the whole filter table now that mutations
+// are incremental (see incremental.go) rather than a full re-render.
 func LoadEgressCounters() (map[int32]IPCounter, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -70,33 +72,6 @@ func LoadEgressCounters() (map[int32]IPCounter, error) {
 		out[int32(id)] = IPCounter{Packets: item.Counter.Packets, Bytes: item.Counter.Bytes}
 	}
 	return out, nil
-}
-
-// ResetEgressCounter zeroes one assignment's named egress counter via
-// `nft reset counter` — an atomic kernel-side read-and-reset, so no
-// traffic counted right up to the reset is lost or double-counted the
-// way a separate list-then-zero would risk. The pre-reset value nft
-// prints is discarded here; callers that need it should read it via
-// LoadEgressCounters first (e.g. to checkpoint it) before resetting.
-//
-// Currently unused by the active checkpoint flow — Counter.Checkpoint
-// calls ResetAllCounters instead (one command for every assignment at
-// once, at explicit request, accepting that it also resets the
-// unrelated per-IP ingress counter internal/counter uses — see
-// ResetAllCounters). Left here as a still-working, more surgical
-// alternative if per-assignment reset is wanted again later.
-func ResetEgressCounter(assignmentID int32) error {
-	name := fmt.Sprintf("%s%d", EgressCounterPrefix, assignmentID)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "nft", "reset", "counter", "ip", FilterTable, name)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("nft reset counter ip %s %s: %w: %s", FilterTable, name, err, stderr.String())
-	}
-	return nil
 }
 
 // ResetAllCounters zeroes every named counter object in the filter table

@@ -79,12 +79,12 @@ func (m *Manager) loadForMutation() (nftx.State, nftx.Handles, error) {
 
 // applyScript is the write side every mutation ends with: a small,
 // pre-built nft(8) script (a handful of add/insert/delete statements from
-// nftx/incremental.go) instead of Render's full-table rebuild. Real
-// applies are still preceded by a snapshot of the current live state to
-// backupDir (nftx.Backup) — if that snapshot fails, the apply is refused
-// rather than proceeding unbacked-up, unchanged from before. In dry-run
-// mode nothing is applied — the script is written to a temp .conf file
-// and syntax-checked (never touching the live ruleset), and its path is
+// nftx/incremental.go), not a full-table rebuild. Real applies are still
+// preceded by a snapshot of the current live state to backupDir
+// (nftx.Backup) — if that snapshot fails, the apply is refused rather
+// than proceeding unbacked-up, unchanged from before. In dry-run mode
+// nothing is applied — the script is written to a temp .conf file and
+// syntax-checked (never touching the live ruleset), and its path is
 // returned so the caller can review it before repeating the same call
 // without dryRun.
 func (m *Manager) applyScript(script string, dryRun bool) (dryRunPath string, err error) {
@@ -307,9 +307,9 @@ func (m *Manager) assignPort(id int32, publicIP string, publicPort int, localIP 
 	}
 
 	// The brief's auto-created whitelist ACL entry for this port is
-	// intentionally not created here: Render's whitelist rendering has
-	// always explicitly excluded AutoCreated entries (already covered by
-	// the port's own accept rule, see acceptRuleText), and LoadState only
+	// intentionally not created here: whitelistRuleTexts has always
+	// explicitly excluded AutoCreated entries (already covered by the
+	// port's own accept rule, see acceptRuleText), and LoadState only
 	// ever reconstructs ACL entries from a commented rule — since no rule
 	// carries one for this entry, it was never persisted or observable
 	// past the single call that created it. Dead weight kept out of this

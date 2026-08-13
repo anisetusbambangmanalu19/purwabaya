@@ -276,10 +276,12 @@ func LoadState() (State, error) {
 
 // FindAssignmentHandle re-reads the live prerouting chain and returns the
 // current nft rule handle for the DNAT rule belonging to assignment id.
-// The handle is only meaningful until the next Apply anywhere in the
-// system (a full re-render/reload reassigns handles for every rule), so
-// callers should treat it as informational rather than something to rely
-// on for later lookups.
+// Since mutations are incremental now (see incremental.go), an unrelated
+// rule's handle is typically stable across a later Apply — only a rule
+// that's itself deleted/re-added gets a new one — but that hasn't been
+// hardened into a guarantee anywhere in this codebase, so callers should
+// still treat the returned handle as informational rather than something
+// to rely on for later lookups.
 func FindAssignmentHandle(id int32) (handle uint64, ok bool, err error) {
 	rules, err := listTableJSON(NatTable)
 	if err != nil {

@@ -83,9 +83,8 @@ func (s *Server) rebuildMapping() {
 // -created assignment (dev plan §2.1/§2.3). The handle is re-read from the
 // live ruleset right after apply, since Apply itself doesn't return one;
 // it's best-effort (a lookup failure just means no mapping is stored) and
-// only ever informational — a subsequent unrelated mutation elsewhere
-// reassigns handles for every rule via the full re-render/reload, so
-// nothing here relies on the handle staying valid for the deassign path.
+// only ever informational — see FindAssignmentHandle's doc comment for
+// why this stored handle still isn't relied on for the deassign path.
 func (s *Server) storeRuleMapping(sequence int32, userID int32) {
 	handle, ok, err := nftx.FindAssignmentHandle(sequence)
 	if err != nil || !ok {
@@ -293,9 +292,9 @@ func (s *Server) handleDeassign(w http.ResponseWriter, r *http.Request) {
 
 	// dev plan §2.2/§2.3: resolve the sequence through RuleMapping before
 	// doing anything else. The stored RuleHandle itself isn't used to
-	// locate/delete the rule (see storeRuleMapping — handles don't survive
-	// unrelated mutations under the full re-render model), this lookup is
-	// the existence/audit check the plan calls for.
+	// locate/delete the rule (see storeRuleMapping / FindAssignmentHandle
+	// for why it's treated as informational only), this lookup is the
+	// existence/audit check the plan calls for.
 	if _, ok := s.mapping.Get(req.Sequence); !ok {
 		writeErrorCode(w, http.StatusNotFound, "ERR_NOT_FOUND", fmt.Sprintf("sequence %d not found", req.Sequence))
 		return
