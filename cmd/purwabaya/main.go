@@ -29,6 +29,7 @@ import (
 	"equnix.asia/purwabaya/internal/nftx"
 	"equnix.asia/purwabaya/internal/pipelog"
 	"equnix.asia/purwabaya/internal/replication"
+	"equnix.asia/purwabaya/internal/sessionauth"
 )
 
 // extractFlag pulls `--name value` (or `--name=value`) out of args and
@@ -94,6 +95,8 @@ func main() {
 		err = cmdLogging(mgr, args)
 	case "serve":
 		err = cmdServe(mgr, args, logger)
+	case "session-pubkey":
+		err = cmdSessionPubKey(args)
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -145,6 +148,13 @@ nft(8) script to a temp .conf for review, without touching the live ruleset):
                          [--arp-proxy-iface eth0] [--arp-proxy-interval 30s]
                          [--pipe-snapshot-path /mnt/nvme/pipelog/snapshot.gob] [--pipe-snapshot-interval 60s]
                          [--pipe-transaction-path /mnt/nvme/pipelog/transactions.gob]
+  session-pubkey         [--session-key-path /var/lib/purwabaya/session.pem]
+
+session-pubkey reads the RSA keypair already at --session-key-path and
+prints its public key as raw PEM to stdout (errors if the file doesn't
+exist yet — see internal/sessionauth), ready to embed in a client binary
+or read with any standard tool that parses PEM, e.g. openssl rsa -in
+<path> -pubout.
 `)
 }
 
@@ -305,6 +315,29 @@ func cmdAssigned(m *manager.Manager, args []string) error {
 		return err
 	}
 	printJSON(summaries)
+	return nil
+}
+
+// cmdSessionPubKey prints the RSA public key derived from
+// --session-key-path, ready to paste into a client binary's source for
+// embedding. Reads the key file directly (sessionauth.LoadKeyPair) — it
+// doesn't generate one if missing, that's LoadOrGenerateKeyPair's job
+// (see internal/sessionauth). No JSON wrapper, so it's directly
+// redirectable to a file (`purwabaya session-pubkey > pub.pem`).
+func cmdSessionPubKey(args []string) error {
+	fs := flag.NewFlagSet("session-pubkey", flag.ExitOnError)
+	keyPath := fs.String("session-key-path", sessionauth.DefaultKeyPath, "RSA keypair file to read (same path serve was given via --session-key-path)")
+	fs.Parse(args)
+
+	key, err := sessionauth.LoadKeyPair(*keyPath)
+	if err != nil {
+		return fmt.Errorf("session-pubkey: %w", err)
+	}
+	pemStr, err := key.PublicKeyPEM()
+	if err != nil {
+		return fmt.Errorf("session-pubkey: %w", err)
+	}
+	fmt.Print(pemStr)
 	return nil
 }
 
