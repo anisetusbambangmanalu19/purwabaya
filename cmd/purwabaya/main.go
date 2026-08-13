@@ -140,8 +140,8 @@ nft(8) script to a temp .conf for review, without touching the live ruleset):
   rate-limit             --public-ip IP --rate N --burst N [--dry-run]
   logging                --public-ip IP --enabled true|false [--dry-run]
   serve                  [--addr :8080] [--replicas host1,host2] [--mode eventual|strict] [--node-id name]
-                         [--counter-interval 60s] [--no-counters]
-                         [--checkpoint-path /mnt/nvme/billing/checkpoint.gob] [--checkpoint-interval 1h]
+                         [--counter-interval 60s]
+                         [--checkpoint-path /mnt/nvme/billing/checkpoint.gob] [--checkpoint-interval 1m]
                          [--arp-proxy-iface eth0] [--arp-proxy-interval 30s]
                          [--pipe-snapshot-path /mnt/nvme/pipelog/snapshot.gob] [--pipe-snapshot-interval 60s]
                          [--pipe-transaction-path /mnt/nvme/pipelog/transactions.gob]
@@ -346,7 +346,6 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	mode := fs.String("mode", "eventual", "replication mode: eventual|strict")
 	nodeID := fs.String("node-id", "primary", "this node's identifier (X-Replicated-From)")
 	counterInterval := fs.Duration("counter-interval", counter.DefaultInterval, "counter polling interval")
-	noCounters := fs.Bool("no-counters", false, "disable counter collection")
 	checkpointPath := fs.String("checkpoint-path", billing.DefaultCheckpointPath, "billing checkpoint file path")
 	checkpointInterval := fs.Duration("checkpoint-interval", billing.DefaultCheckpointInterval, "billing checkpoint interval")
 	arpProxyIface := fs.String("arp-proxy-iface", "", "interface to answer ARP on for managed public IPs (empty disables, requires CAP_NET_RAW)")
@@ -376,15 +375,13 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	// startup or its ability to serve real traffic.
 	go bootstrapReplicas(m, repl, peers, logger)
 
-	// Start counter collector unless disabled
-	var coll *counter.Collector
-	if !*noCounters {
-		coll = counter.New(counter.Config{
-			Interval:   *counterInterval,
-			OutputPath: counter.DefaultOutputPath,
-		}, logger)
-		coll.Start()
-	}
+	// Counter collector always runs — no opt-out, it's the source of the
+	// per-IP ingress counters.json that downstream tooling depends on.
+	coll := counter.New(counter.Config{
+		Interval:   *counterInterval,
+		OutputPath: counter.DefaultOutputPath,
+	}, logger)
+	coll.Start()
 
 	// Start ARP proxy unless no interface was given (opt-in: needs
 	// CAP_NET_RAW and a real public-facing interface, not every
@@ -422,7 +419,6 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	} else {
 		stopCheckpointLoop = billingCounter.StartCheckpointLoop(*checkpointInterval, checkpointLog)
 	}
-	stopEgressCollectLoop := billingCounter.StartEgressCollectLoop(*counterInterval)
 
 	// TCP pipe logging (snapshot of live pipes + append-only log of
 	// finished ones, see internal/pipelog) — tracks connections through
@@ -494,10 +490,7 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 		logger.Printf("HTTP server shutdown error: %v", err)
 	}
 
-	// Stop counter collector (if running)
-	if coll != nil {
-		coll.Stop()
-	}
+	coll.Stop()
 	if arpProxy != nil {
 		arpProxy.Stop()
 	}
@@ -509,7 +502,6 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 			logger.Printf("billing checkpoint log close error: %v", err)
 		}
 	}
-	stopEgressCollectLoop()
 	stopPipeSnapshotLoop()
 	if stopJournalTail != nil {
 		stopJournalTail()

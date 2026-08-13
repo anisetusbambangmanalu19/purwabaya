@@ -16,11 +16,11 @@ import (
 // (dev plan §3.3).
 const DefaultCheckpointPath = "/mnt/nvme/billing/checkpoint.gob"
 
-// DefaultCheckpointInterval is the default checkpoint interval. Hourly
-// by default since a checkpoint tick is now also when each assignment's
-// egress counter gets flushed (see Counter.Checkpoint) — this is the
+// DefaultCheckpointInterval is the default checkpoint interval. A
+// checkpoint tick is also when each assignment's egress counter gets
+// flushed (unconditionally — see Counter.Checkpoint) — this is the
 // period length billing operates on, not just a background-loop cadence.
-const DefaultCheckpointInterval = time.Hour
+const DefaultCheckpointInterval = time.Minute
 
 // CheckpointEntry is one point-in-time dump of the whole ledger, as
 // appended to the checkpoint log every --checkpoint-interval tick.
@@ -71,35 +71,43 @@ func (l *CheckpointLog) Close() error {
 	return l.f.Close()
 }
 
-// Checkpoint appends a snapshot of the whole ledger to ckLog (dev plan
-// §3.1, since extended to append-only — see CheckpointLog), then flushes
-// every assignment it just snapshotted: each one's named egress counter
-// is reset to zero in the kernel (nftx.ResetEgressCounter). This turns
-// BytesEgress from a lifetime running total into "egress since the last
-// checkpoint" — each CheckpointEntry now represents one period's worth
-// of traffic, not a growing cumulative figure, so a full history lives
-// in the append-only log rather than a single ever-growing number.
+// Checkpoint collects a fresh snapshot of the live nftables egress
+// counters into the ledger (CollectEgress), appends that snapshot to
+// ckLog (dev plan §3.1, since extended to append-only — see
+// CheckpointLog), then flushes every counter in the filter table to zero
+// in one command (nftx.ResetAllCounters) rather than resetting each
+// assignment's counter individually — a deliberate, explicitly-accepted
+// change that also resets the unrelated per-IP ingress counter
+// internal/counter reads (see ResetAllCounters's doc comment for the
+// full tradeoff). This turns BytesEgress from a lifetime running total
+// into "egress since the last checkpoint" — each CheckpointEntry now
+// represents one period's worth of traffic, not a growing cumulative
+// figure, so a full history lives in the append-only log rather than a
+// single ever-growing number.
 //
-// The snapshot write is the half that matters most: if a reset fails for
-// some assignment, that's logged and the rest still get reset — it never
-// makes Checkpoint itself return an error, since the data was already
-// safely appended before any reset was attempted.
+// Collection used to run on its own separate --counter-interval ticker
+// (StartEgressCollectLoop); that's gone now — collection only ever
+// happens as the first step of a checkpoint, on --checkpoint-interval
+// alone.
 func (c *Counter) Checkpoint(ckLog *CheckpointLog) error {
+	if err := c.CollectEgress(); err != nil {
+		return fmt.Errorf("checkpoint: collect egress: %w", err)
+	}
+
 	c.mu.RLock()
 	snapshot := make([]EgressRecord, len(c.data))
 	copy(snapshot, c.data)
 	c.mu.RUnlock()
+
+	if err := nftx.ResetAllCounters(); err != nil {
+		log.Printf("checkpoint: reset counters: %v", err)
+	}
 
 	entry := CheckpointEntry{Timestamp: time.Now().Unix(), Records: snapshot}
 	if err := ckLog.Append(entry); err != nil {
 		return err
 	}
 
-	for _, rec := range snapshot {
-		if err := nftx.ResetEgressCounter(rec.AssignmentID); err != nil {
-			log.Printf("checkpoint: reset egress counter for assignment %d: %v", rec.AssignmentID, err)
-		}
-	}
 	return nil
 }
 
