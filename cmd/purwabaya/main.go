@@ -139,7 +139,7 @@ nft(8) script to a temp .conf for review, without touching the live ruleset):
   assigned
   rate-limit             --public-ip IP --rate N --burst N [--dry-run]
   logging                --public-ip IP --enabled true|false [--dry-run]
-  serve                  [--addr :8080] [--replicas host1,host2] [--mode eventual|strict] [--node-id name]
+  serve                  [--addr :8080] [--replicas host1,host2] [--mode eventual|strict] [--node-id N]
                          [--counter-interval 60s]
                          [--checkpoint-path /mnt/nvme/billing/checkpoint.gob] [--checkpoint-interval 1m]
                          [--arp-proxy-iface eth0] [--arp-proxy-interval 30s]
@@ -344,7 +344,7 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	addr := fs.String("addr", ":8080", "listen address")
 	replicas := fs.String("replicas", "", "comma-separated replica base URLs")
 	mode := fs.String("mode", "eventual", "replication mode: eventual|strict")
-	nodeID := fs.String("node-id", "primary", "this node's identifier (X-Replicated-From)")
+	nodeID := fs.String("node-id", "1", "this node's identifier (X-Replicated-From) — numbered, since a deployment can have many purwabaya instances")
 	counterInterval := fs.Duration("counter-interval", counter.DefaultInterval, "counter polling interval")
 	checkpointPath := fs.String("checkpoint-path", billing.DefaultCheckpointPath, "billing checkpoint file path")
 	checkpointInterval := fs.Duration("checkpoint-interval", billing.DefaultCheckpointInterval, "billing checkpoint interval")
@@ -408,7 +408,7 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	// never block purwabaya's primary NAT/firewall function from starting.
 	// Opening the (append-only) checkpoint log is the same posture: if it
 	// fails, checkpointing is just disabled rather than failing startup.
-	billingCounter := billing.New()
+	billingCounter := billing.New(*nodeID)
 	if err := billingCounter.Restore(*checkpointPath); err != nil {
 		logger.Printf("billing checkpoint restore failed, starting with an empty ledger: %v", err)
 	}

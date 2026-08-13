@@ -12,57 +12,54 @@ import (
 	"time"
 )
 
-// EgressRecord merepresentasikan satu entri akumulasi egress untuk
+// EgressRecord merepresentasikan total akumulasi egress satu user untuk
 // periode berjalan (sejak checkpoint terakhir — lihat Counter.Checkpoint).
+// BytesEgress is the total across every assignment that user currently
+// owns (one user can have several simultaneous assignments, e.g. one IP
+// plus a few port mappings, each with its own independent kernel
+// counter) — Assignments just lists which public ip[:port](s) that total
+// came from, an identity breakdown only (no per-assignment byte amount
+// or internal ID kept here).
 type EgressRecord struct {
-	UserID       int32  // dikirim oleh caller saat assign
-	BytesEgress  uint64 // bytes egress sejak checkpoint terakhir (bukan lifetime total)
-	Timestamp    int64  // unix time, waktu update terakhir
-	AssignmentID int32  // assignment nftables asal — disambiguasi user_id yang sama di beberapa assignment (mis. satu IP beda port); tetap dipertahankan sebagai key Upsert meski gak diekspos, biar billing multi-assignment-per-user gak salah hitung
+	UserID      int32              // dikirim oleh caller saat assign
+	BytesEgress uint64             // total egress semua assignment milik user ini, sejak checkpoint terakhir (bukan lifetime total)
+	Timestamp   int64              // unix time, waktu snapshot ini diambil
+	Assignments []AssignmentEgress // ip+port assignment mana aja yang nyumbang ke BytesEgress
+	NodeID      string             // --node-id proses purwabaya yang ngumpulin record ini — buat bedain instance pas ada banyak purwabaya
+}
+
+// AssignmentEgress identifies one assignment (by its public ip+port)
+// that contributed to its owning EgressRecord's BytesEgress total.
+type AssignmentEgress struct {
+	PublicIP   string // public IP assignment ini
+	PublicPort int    // 0 untuk host-block/host-passthru (seluruh IP, bukan port tertentu); port publik untuk assignment tipe port
 }
 
 // Counter menyimpan seluruh EgressRecord di memory.
 type Counter struct {
-	mu   sync.RWMutex
-	data []EgressRecord
+	mu     sync.RWMutex
+	data   []EgressRecord
+	nodeID string
 }
 
-// New creates an empty Counter.
-func New() *Counter {
-	return &Counter{}
+// New creates an empty Counter. nodeID (see --node-id) is stamped onto
+// every EgressRecord CollectEgress builds, so downstream consumers (the
+// checkpoint file, the push to Caraka Cloud) can tell which purwabaya
+// instance a record came from.
+func New(nodeID string) *Counter {
+	return &Counter{nodeID: nodeID}
 }
 
-// Upsert sets the accumulated egress for assignmentID, creating the
-// record if it doesn't exist yet. bytesEgress is the current absolute
-// total read from the kernel counter (named counter objects are
-// cumulative and survive Render's flush/rebuild — see
-// nftx.EgressCounterPrefix), so this overwrites rather than adds a
-// delta. That absolute value only ever reflects "since assignment
-// creation" until the first Counter.Checkpoint runs and resets the
-// kernel counter to zero — from then on it's "since the last checkpoint".
-// Matching is keyed on assignmentID, not userID — one user can have
-// multiple simultaneous assignments (e.g. one IP, several ports), each
-// with its own independent kernel counter, so collapsing them to a
-// single per-user record here would silently drop every assignment but
-// the last one CollectEgress happens to poll on a given tick.
-func (c *Counter) Upsert(assignmentID, userID int32, bytesEgress uint64, at time.Time) {
+// Replace atomically swaps the entire in-memory ledger with records.
+// Used by CollectEgress, which always recomputes the ledger from scratch
+// on every call (reading a fresh absolute value straight from the
+// kernel, immediately followed by a reset — see Counter.Checkpoint)
+// rather than incrementally updating individual records, so there's
+// nothing to preserve from the previous snapshot.
+func (c *Counter) Replace(records []EgressRecord) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	for i := range c.data {
-		if c.data[i].AssignmentID == assignmentID {
-			c.data[i].UserID = userID
-			c.data[i].BytesEgress = bytesEgress
-			c.data[i].Timestamp = at.Unix()
-			return
-		}
-	}
-	c.data = append(c.data, EgressRecord{
-		UserID:       userID,
-		BytesEgress:  bytesEgress,
-		Timestamp:    at.Unix(),
-		AssignmentID: assignmentID,
-	})
+	c.data = records
+	c.mu.Unlock()
 }
 
 // Records returns a copy of all accumulated egress records, safe to use
@@ -77,9 +74,9 @@ func (c *Counter) Records() []EgressRecord {
 }
 
 // startTickerLoop runs fn every interval in the background until the
-// returned stop func is called, shared by StartCheckpointLoop and
-// StartEgressCollectLoop so both loops can be shut down cleanly (e.g. on
-// server shutdown) instead of running until process exit.
+// returned stop func is called — used by StartCheckpointLoop so it can be
+// shut down cleanly (e.g. on server shutdown) instead of running until
+// process exit.
 func startTickerLoop(interval time.Duration, fn func()) (stop func()) {
 	ticker := time.NewTicker(interval)
 	done := make(chan struct{})
