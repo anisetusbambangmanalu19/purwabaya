@@ -13,17 +13,16 @@ reads the current ruleset back (`nft -j list table`), decoding small
 metadata packed into each rule's `comment` field (ID, type, proto,
 created-at — capped at 128 bytes by the kernel, so only what can't be
 recovered from the rule's own match/verdict expressions is stored there),
-then builds a small, targeted `nft(8)` script — a handful of
-add/insert/delete statements for just that one mutation, not a full
-re-render of the tables — and applies it atomically via `nft -f -`. See
-[internal/nftx](internal/nftx) for the load/apply engine and
+mutates that in-memory model, re-renders the *entire* desired ruleset as
+an `nft(8)` script, and reloads it atomically via `nft -f -`. See
+[internal/nftx](internal/nftx) for the render/load engine and
 [docs/nftx.md](docs/nftx.md) for the generated package doc.
 
 ```
 Caller (CLI or HTTP) -> Manager (validation, cascade/redundancy rules)
                        -> nftx.LoadState()   (nft -j list table, read comments back)
-                       -> nftx.LoadHandles() (rule handles, to anchor inserts/deletes)
-                       -> a small add/insert/delete script for this one mutation
+                       -> mutate in memory
+                       -> nftx.Render()      (build full nft(8) script)
                        -> nftx.Apply()       (nft -f -, atomic reload)
 ```
 
@@ -44,16 +43,12 @@ make test        # unit-level (skips anything needing root)
 make test-root   # full test suite, including real-kernel integration tests
 make smoke       # end-to-end acceptance test (see below)
 make docs        # regenerate docs/*.md from Go doc comments
-
 ```
 
 ## CLI
 
-Every core assignment/firewall/rate-limit/logging function has a 1:1 CLI
-subcommand, useful for manual testing independent of the HTTP layer (a
-few HTTP-only or CLI-only exceptions exist — `/billing/restore` and
-`/billing/checkpoint` are HTTP-only, `session-pubkey` is CLI-only since
-it just reads a local file, see "Session header" below):
+Every HTTP API function has a 1:1 CLI subcommand, useful for manual testing
+independent of the HTTP layer:
 
 ```sh
 sudo ./purwabaya assign-host-block --public-ip 203.0.113.10 --local-ip 10.0.0.10
@@ -72,10 +67,10 @@ sudo ./purwabaya deassign --sequence <sequence>
 All commands print JSON to stdout; errors print `{"error","code"}` to
 stdout and exit 1. `purwabaya -h` lists every flag.
 
-**Dry run.** Every mutating command takes `--dry-run`: it computes the
-small would-be `nft(8)` script for just that one mutation, syntax-checks
-it with `nft -c -f` (never touching the live ruleset), writes it to a temp
-`.conf` file, and returns that path instead of applying anything —
+**Dry run.** Every mutating command takes `--dry-run`: it computes the full
+would-be `nft(8)` script, syntax-checks it with `nft -c -f` (never touching
+the live ruleset), writes it to a temp `.conf` file, and returns that path
+instead of applying anything —
 
 ```sh
 sudo ./purwabaya assign-port --public-ip 203.0.113.30 --public-port 8080 \
@@ -84,23 +79,26 @@ sudo ./purwabaya assign-port --public-ip 203.0.113.30 --public-port 8080 \
 cat /tmp/purwabaya-dryrun-....conf   # review, then re-run the same command without --dry-run
 ```
 
-The file opens with a short `#`-commented header, then the proposed script
-itself — since a mutation is already just a handful of targeted
-add/insert/delete statements (not a full ruleset), there's no separate
-diff to compute against the live ruleset:
+The file opens with a unified diff against the *current* live ruleset (as
+`#` comments, harmless to `nft -c -f`), so you see exactly what would
+change before applying anything:
 
 ```
-# --- statements that would run (no changes applied) ---
-# add rule ip purwabaya_nat prerouting ip daddr 203.0.113.30 tcp dport 8080 dnat to 10.0.0.30:80 comment "id=5;..."
-# add rule ip purwabaya_nat postrouting ip saddr 10.0.0.30 tcp sport 80 snat to 203.0.113.30 comment "id=5;..."
-# add rule ip purwabaya_filter outbound ip saddr 10.0.0.30 tcp sport 80 counter name "egress_5" comment "id=5;..."
-# insert rule ip purwabaya_filter inbound position <catchall handle> ip daddr 203.0.113.30 tcp dport 8080 accept comment "id=5;..."
-# --- end ---
+# --- diff vs current live ruleset ---
+# --- current-live-ruleset
+# +++ would-be-ruleset
+# @@ -26,6 +26,7 @@
+#  	chain inbound {
+#  		type filter hook prerouting priority -110;
+#  		# --- 203.0.113.240 ---
+# +		ip daddr 203.0.113.240 ip saddr 198.51.100.1 accept comment "id=2;..."
+#  
+#  		ip daddr @managed_ips drop
+#  	}
+# --- end diff ---
 
-add rule ip purwabaya_nat prerouting ip daddr 203.0.113.30 tcp dport 8080 dnat to 10.0.0.30:80 comment "id=5;..."
-add rule ip purwabaya_nat postrouting ip saddr 10.0.0.30 tcp sport 80 snat to 203.0.113.30 comment "id=5;..."
-add rule ip purwabaya_filter outbound ip saddr 10.0.0.30 tcp sport 80 counter name "egress_5" comment "id=5;..."
-insert rule ip purwabaya_filter inbound position <catchall handle> ip daddr 203.0.113.30 tcp dport 8080 accept comment "id=5;..."
+add table ip purwabaya_nat
+...full script follows...
 ```
 
 **Audit log.** `--log-file path` (or `$PURWABAYA_LOG_FILE`) sends purwabaya's
@@ -134,7 +132,7 @@ sudo nft -f /var/backups/purwabaya/purwabaya-backup-20260719T021518.820404742Z.c
 
 ```sh
 sudo ./purwabaya serve --addr :8080 \
-    --replicas http://mainwall-2:8080 --mode eventual --node-id 1
+    --replicas http://mainwall-2:8080 --mode eventual --node-id primary
 ```
 
 Full route list, request/response schemas, and error codes are in
@@ -151,11 +149,9 @@ Full route list, request/response schemas, and error codes are in
 | `GET /api/v1/assigned` | list every managed IP + mode + settings |
 | `POST /api/v1/rate-limit` | volumetric rate limit per IP |
 | `POST /api/v1/logging` | drop-only logging on/off per IP |
-| `POST /api/v1/session` | mint a session — opaque id by default, or (if `$PURWABAYA_SESSION_AUTH` is set) register a client-chosen id decrypted from `encrypted_session` |
+| `POST /api/v1/session` | mint an opaque session id (convenience) |
 | `GET /api/v1/sync-status` / `POST /api/v1/resync` | replication recovery |
-| `GET /api/v1/billing` | per-user_id egress since the last checkpoint |
 | `POST /api/v1/billing/restore` | reload the egress ledger from `--checkpoint-path` on demand |
-| `POST /api/v1/billing/checkpoint` | trigger a checkpoint (snapshot/flush/push) on demand |
 
 Every mutating endpoint also takes `"dry_run": true` in its JSON body: same
 write-and-syntax-check-a-temp-.conf behavior as the CLI's `--dry-run`
@@ -164,65 +160,25 @@ write-and-syntax-check-a-temp-.conf behavior as the CLI's `--dry-run`
 
 Every request — accepted or rejected — is written to the audit log
 (`--log-file`, see CLI section above) with method, path, session id,
-status, and duration, satisfying brief §9's "record which session did X"
-— when session auth is off (see below), `session` in that log line is
-just whatever a caller happened to send, or empty if it sent nothing.
+status, and duration, satisfying brief §9's "record which session did X".
 
-### Session header — off by default, real auth if you opt in
+### Session header (not authentication)
 
-**By default (`$PURWABAYA_SESSION_AUTH` unset), there's no session
-mechanism at all.** `X-Session-Id` isn't required, and nothing purwabaya
-does depends on it — a caller may send an arbitrary value for its own
-audit-log trail, or send nothing.
-
-Note that `serve` still loads/generates the RSA-2048 keypair itself
-unconditionally, regardless of this setting — `$PURWABAYA_SESSION_AUTH`
-only toggles whether client session validation actually enforces
-anything with it, not whether the keypair exists.
-
-**Set `$PURWABAYA_SESSION_AUTH` (`1`/`true`/`yes`/`on`) to turn this into
-real authentication** (`internal/sessionauth`) — with it set,
-`X-Session-Id` becomes required (`400` if missing/empty) and checked
-against an in-memory store, not just logged:
-
-1. The keypair (see above) is what backs this — `--session-key-path`
-   (default `/var/lib/purwabaya/session.pem`) is generated once and
-   reused across restarts, so unlike an in-memory-only key, **a restart
-   does not invalidate existing sessions or the public key anything else
-   has** (deleting the file and restarting does, forcing a fresh keypair).
-2. Get the public key: `purwabaya session-pubkey --session-key-path
-   /var/lib/purwabaya/session.pem` prints raw PEM to stdout — it reads
-   the key file directly, so `serve` doesn't need to be running. Any
-   standard tool that reads PEM works too, e.g. `openssl rsa -in
-   /var/lib/purwabaya/session.pem -pubout`. Embed it in the client binary
-   once obtained.
-3. The client picks its own session id, encrypts it with that public key
-   (RSA-OAEP/SHA-256), base64-encodes the ciphertext, and POSTs it:
-   `POST /api/v1/session {"encrypted_session": "<base64>"}`.
-4. purwabaya decrypts with the matching private key and remembers the
-   plaintext id as valid. The client then presents that same plaintext id
-   via the ordinary `X-Session-Id` header on every later request.
-5. A session stays valid for **3 minutes of idle time, sliding** — every
-   request that presents a still-valid session extends it by another 3
-   minutes; only a session that's gone quiet for the full window expires
-   (`ERR_SESSION_INVALID`, `401`, requiring a fresh `POST /session`).
-   Multiple sessions can be valid at once (e.g. several Caraka Cloud
-   callers/replicas) — there's no single global session slot.
-
-Requests forwarded between replicated "mainwall" nodes (see below) are
-always exempt from the session check when it's on — they were already
-validated once by the primary that forwarded them.
+Every request must carry `X-Session-Id: <opaque string>`; a missing/empty
+header is rejected with `400`. **This is presence-only** — purwabaya does not
+verify who holds that session id. It exists purely for audit ("which
+session did X"), matching every mutation. Real access control is
+network-level.
 
 ### Deployment note — read before exposing this anywhere
 
-Session auth raises the bar against a caller already on the network
-segment; it is **not** a substitute for network isolation. **This API
-must only be reachable from the private network segment the orchestrator
-(Caraka Cloud) runs in**, whether or not `$PURWABAYA_SESSION_AUTH` is set.
-Do not expose it publicly. If stronger guarantees are needed (mTLS
-between the orchestrator and this service, for instance), add that as a
-layer in front of this API — it is additive, not a change to the business
-logic.
+Because there is no identity verification behind `X-Session-Id`, **this
+API must only be reachable from the private network segment the
+orchestrator (Caraka Cloud) runs in.** Do not expose it publicly, and do
+not treat the session header as a substitute for authentication. If
+stronger guarantees are needed later (mTLS between the orchestrator and
+this service), add that as a layer in front of this API — it is additive,
+not a change to the business logic.
 
 ### Replication ("mainwall")
 
@@ -262,115 +218,56 @@ scratch, same as with Resync.
 
 ### Billing checkpoint
 
-`serve` maintains an in-memory egress ledger — one `EgressRecord` **per
-user**, not per assignment:
-
-```go
-type EgressRecord struct {
-    UserID      int32
-    BytesEgress uint64             // total across every assignment this user owns
-    Timestamp   int64
-    Assignments []AssignmentEgress // which public ip[:port](s) that total came from
-    NodeID      string             // --node-id of the purwabaya instance that collected this
-}
-type AssignmentEgress struct {
-    PublicIP   string
-    PublicPort int // 0 for host-block/host-passthru (whole IP, not a specific port)
-}
-```
-
-A user with several simultaneous assignments (e.g. one IP plus a few port
-mappings, each with its own independent kernel counter) still gets
-exactly one `EgressRecord` — `Assignments` is an identity breakdown of
-which ip[:port]s contributed, not a per-assignment byte amount or
-internal ID. `GET /billing` reads this ledger directly (already one row
-per user, nothing further to sum).
-
-Every `--checkpoint-interval` tick, in order:
-
-1. **Snapshot** — reads live nftables egress counters directly (there is
-   no separate periodic collector anymore — `--counter-interval` only
-   drives the unrelated ingress counter now, see "Counters" below) and
-   rebuilds the in-memory ledger above from scratch.
-2. **Flush** — every counter in the filter table is reset to zero right
-   away, via one `nft reset counters table` command (`nftx.ResetAllCounters`)
-   — not scoped to just the assignments this tick collected, and not
-   gated on the push below. **This also resets the unrelated per-IP
-   ingress counter `internal/counter` reads for its own JSONL output** —
-   a deliberate, explicitly-accepted trade-off in exchange for one fast
-   command instead of one `nft reset counter` call per assignment; see
-   "Counters" below for the concrete effect on `counters.json`. So
-   `BytesEgress`/`GET /billing` is always **egress since the last
-   checkpoint**, not a lifetime total, regardless of what happens next.
-3. **Append** — the just-collected snapshot is written to the checkpoint
-   log on disk as a new `CheckpointEntry{Timestamp, Records}`.
-4. **TCP push (experimental)** — if `--checkpoint-tcp-addr` is set,
-   *everything currently in the checkpoint file* (this tick's entry, plus
-   any earlier ones that failed to deliver — see below) is sent to
-   Caraka Cloud in one request, as the file's own raw gob bytes.
-5. **Outbox behavior** — on a successful push, the checkpoint file is
-   cleared: those entries are Caraka Cloud's problem now, no need to keep
-   them locally. On failure (including timeout), the file is left
-   untouched — nothing is lost, it just gets retried, bundled with
-   whatever new entry the next tick appends, until a push finally
-   succeeds.
+`serve` maintains an in-memory egress ledger (one `EgressRecord{Timestamp,
+UserID, BytesEgress, AssignmentID}` per assignment — keyed on
+`AssignmentID`, not `UserID`, since one user can have several
+simultaneous assignments each with their own independent kernel counter;
+`GET /billing` sums them per user) and periodically **appends** a
+timestamped snapshot of it to disk, then **resets every assignment's
+kernel egress counter to zero**. So `BytesEgress`/`GET /billing` is
+**egress since the last checkpoint**, not a lifetime total — each
+`CheckpointEntry` in the log represents one period's traffic, and the
+full history is the sequence of entries in the file, not a single
+ever-growing number:
 
 ```sh
 sudo ./purwabaya serve \
-  --checkpoint-path /mnt/nvme/billing/checkpoint.gob --checkpoint-interval 1m
+  --checkpoint-path /mnt/nvme/billing/checkpoint.gob --checkpoint-interval 1h
 ```
 
 - `--checkpoint-path` (default `/mnt/nvme/billing/checkpoint.gob`) —
   where the checkpoint log lives. The directory is created automatically
   if it doesn't exist yet.
-- `--checkpoint-interval` (default `1m`) — how often the background loop
-  runs the snapshot/flush/push cycle above — this is the billing period
-  length, not just a housekeeping cadence.
-- **The checkpoint file is a delivery outbox, not a permanent history
-  log**: it holds only whatever hasn't been successfully pushed yet, so
-  under normal operation (pushes succeeding) it stays small — cleared
-  every tick. It only grows if `--checkpoint-tcp-addr` is unset/failing,
-  in which case it's exactly the backlog still owed to Caraka Cloud.
-- If the reset (`nft reset counters table`) fails, it's logged and the
-  checkpoint continues anyway — the snapshot was already collected before
-  the reset was attempted, so a reset failure never loses data, at worst
-  it just means the next period double-counts a bit of carryover for
-  every assignment, not just one (since this is now a single all-or-
-  nothing command, not a per-assignment loop).
+- `--checkpoint-interval` (default `1h`) — how often the background loop
+  appends a fresh snapshot and flushes the counters it just captured
+  (see below) — this is the billing period length, not just a
+  housekeeping cadence, so it defaults to hourly rather than the
+  short/frequent interval it used to be.
+- **Append-only, not overwrite**: every tick adds a new
+  `CheckpointEntry{Timestamp, Records}` to the file rather than replacing
+  the previous one, so the file accumulates a history of what the ledger
+  looked like at each tick — it grows over time (no retention/rotation
+  policy yet, same open question as `internal/pipelog`'s transaction
+  log).
+- **Flush after snapshot**: right after a tick's entry is appended,
+  every assignment it just captured gets its named kernel egress counter
+  reset via `nft reset counter` (one counter at a time, atomic
+  read-then-zero at the kernel level — never `nft reset counters table`,
+  which would also reset the unrelated per-IP ingress counter `internal/counter`
+  uses for its own JSONL/InfluxDB output). If a reset fails for some
+  assignment it's logged and the rest still get reset — the snapshot was
+  already safely written before any reset was attempted, so a reset
+  failure never loses data, at worst it just means that one assignment's
+  next period double-counts a bit of carryover.
 - Restored automatically at startup, before the HTTP server starts
-  accepting traffic — reads every entry currently in the file and
-  restores the in-memory ledger from the **last** (most recent) one;
-  older, still-undelivered entries are left in the file for the next
-  checkpoint's push to pick up. A missing file is a fresh start (not an
+  accepting traffic — reads every entry in the file and restores from the
+  **last** (most recent) one. A missing file is a fresh start (not an
   error); a corrupt/unreadable one is logged and non-fatal, starting with
   an empty ledger, same tolerant posture as everything else here.
 - `POST /billing/restore` re-triggers a restore on demand against an
   already-running server, always from the configured `--checkpoint-path`
   (see the HTTP API table above) — replaces the in-memory ledger
   wholesale (from the latest checkpoint entry), not a merge.
-- `POST /billing/checkpoint` triggers the exact same
-  snapshot/flush/push/outbox cycle on demand, without waiting out the
-  full interval. Returns `ERR_INTERNAL` if checkpointing is disabled for
-  this run (checkpoint file couldn't be opened at startup).
-- **Experimental: raw TCP push** (`--checkpoint-tcp-addr host:port`,
-  default `dev.caraka.cloud:9280`, empty disables) — the checkpoint
-  file's raw gob bytes (`[]CheckpointEntry`, undecoded — see
-  `CheckpointLog.ReadBytes`) sent over a plain TCP connection: a 4-byte
-  big-endian length prefix followed by that many bytes of payload, then a
-  newline-terminated response line read back (see `PushCheckpointTCP` in
-  `internal/billing/pushtcp.go`). The length prefix, not a newline
-  delimiter, is what makes this safe for binary data — gob bytes can
-  legitimately contain a literal newline byte. This is a Go-specific
-  binary format, not JSON — the receiving side needs a Go `encoding/gob`
-  decoder for `[]billing.CheckpointEntry` to make sense of it.
-- **HTTP push to Caraka Cloud — currently disabled/unwired, not a flag
-  you can turn on.** `internal/billing/push.go` (`PushCheckpoint`, POSTs
-  the same kind of raw gob bytes as `application/octet-stream`) still
-  exists in the codebase but isn't called from `Counter.Checkpoint`
-  anymore — removed from the active flow on purpose (the TCP push above
-  has the outbox behavior instead), kept in place for whenever it's
-  wired back in alongside the TCP push. Don't reintroduce a call to it
-  without being asked.
 
 ### Counters
 
@@ -383,20 +280,8 @@ sudo ./purwabaya serve --counter-interval 5s
 # {"timestamp":"2026-07-23T04:00:00Z","counters":{"203.0.113.10":{"packets":42,"bytes":3600}}}
 ```
 
-- `--counter-interval` (default `60s`) — polling interval. Purely a
-  monitoring cadence now — this used to also drive a separate billing
-  egress collector, that's gone (see "Billing checkpoint" above).
-- Always on — there's no flag to disable collection, `counters.json` is
-  always written while `serve` is running.
-- **This counter gets reset by billing checkpoints too.** Every
-  `--checkpoint-interval` tick, `nftx.ResetAllCounters` zeroes *every*
-  counter in the filter table in one command, including this one — a
-  deliberate trade-off (see "Billing checkpoint" above). In practice this
-  means `counters.json`'s byte/packet values periodically drop back to a
-  small number in sync with billing checkpoints, rather than growing as a
-  continuous lifetime total — treat each `counters.json` entry as "since
-  the last billing checkpoint," not an ever-increasing counter, and sum
-  across entries if you need a running total.
+- `--counter-interval` (default `60s`) — polling interval.
+- `--no-counters` — disable collection entirely (no file is created).
 
 ### ARP proxy
 
