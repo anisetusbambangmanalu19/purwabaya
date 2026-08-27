@@ -38,10 +38,19 @@ state. Every mutation:
 ```
 Caller (CLI or HTTP) -> Manager (validation, cascade/redundancy rules)
                        -> nftx.LoadState()   (nft -j list table, decode rule comments)
-                       -> mutate in-memory State
-                       -> nftx.Render()      (build the FULL desired nft(8) script)
+                       -> nftx.LoadHandles() (rule handles, for anchoring inserts/deletes)
+                       -> nftx/incremental.go (build a SMALL add/insert/delete script
+                                                for just this one mutation)
                        -> nftx.Apply()       (nft -f -, atomic reload)
 ```
+
+Mutations are incremental, not a full-table rebuild — there used to be a
+`nftx.Render()` that flushed and re-rendered both tables from scratch on
+every mutation; it's gone, replaced entirely by `nftx/incremental.go`'s
+small targeted scripts. Its shared rule-text builders
+(`ingressCounterRuleText`, `dnatRule`, etc., still in `render.go`) are the
+one thing that survived — `incremental.go` calls the same functions so
+both would-have produced byte-for-byte identical rule text.
 
 Nothing talks to netlink directly — all kernel interaction goes through the
 `nft` binary (`nft -j list table` to read, `nft -c -f` to syntax-check, `nft -f
@@ -65,16 +74,61 @@ Package responsibilities:
   mapping on a public IP tears down that IP's whole managed state; siblings
   don't), dry-run/backup orchestration around `nftx`. `manager_integration_test.go`
   drives the real kernel, needs root.
-- `internal/httpapi` — HTTP handlers + `sessionMiddleware` (presence-only
-  `X-Session-Id` check, not auth) + `loggingMiddleware` (audit trail).
+- `internal/httpapi` — HTTP handlers + `sessionMiddleware` (no-op
+  passthrough — `X-Session-Id` not required or checked — by default;
+  upgraded to required + real encrypted-session auth when
+  `$PURWABAYA_SESSION_AUTH` is set, see `internal/sessionauth`) +
+  `loggingMiddleware` (audit trail).
+- `internal/sessionauth` — `serve` loads an RSA-2048 keypair from
+  `--session-key-path` (default `/var/lib/purwabaya/session.pem`) on
+  every startup, unconditionally, generating and saving a fresh one the
+  first time and reusing it on later restarts (`LoadOrGenerateKeyPair`,
+  PKCS#1 PEM, `0600`). Backs client session auth (opt-in,
+  `$PURWABAYA_SESSION_AUTH`, off by default): a client encrypts its own
+  chosen session id with the public key (RSA-OAEP/SHA-256 — fetch it via
+  `purwabaya session-pubkey` (reads `--session-key-path` directly, no
+  running serve process needed) or any standard tool that reads PEM, e.g.
+  `openssl rsa -in /var/lib/purwabaya/session.pem -pubout`; there is
+  deliberately no HTTP endpoint serving it) and POSTs it
+  to `/session`, then presents that same plaintext id via `X-Session-Id`
+  on every later request. Sessions are tracked in an in-memory `Store`
+  with a 3-minute sliding idle timeout — multiple sessions can be valid
+  concurrently, there is no single global session. (Billing checkpoint
+  pushes to Caraka Cloud are plain, unencrypted raw gob bytes — an
+  encryption scheme reusing this keypair was tried and deliberately
+  removed; don't reintroduce it without being asked.)
 - `internal/replication` — forwards mutations to peer "mainwall" nodes,
   `X-Assigned-Id`/`X-Replicated-From` headers keep IDs in sync and prevent
   replica double-forwarding.
 - `internal/auditlog` — `--log-file`/`$PURWABAYA_LOG_FILE` sink.
-- `internal/counter` — background daemon (`serve` only, opt out with
-  `--no-counters`) that polls per-IP nftables counters on `--counter-interval`
+- `internal/counter` — background daemon (`serve` only, always on, no
+  opt-out) that polls per-IP nftables counters on `--counter-interval`
   (default 60s) and writes them as JSONL to the fixed
-  `counter.DefaultOutputPath` (`/var/log/purwabaya/counters.json`).
+  `counter.DefaultOutputPath` (`/var/log/purwabaya/counters.json`). These
+  are the ingress counters — unrelated to `internal/billing`'s egress
+  ones, but they share the same nftables table, so `internal/billing`'s
+  checkpoint tick periodically resets these too (see below); treat
+  `counters.json` entries as "since the last billing checkpoint," not a
+  lifetime total.
+- `internal/billing` — per-user egress accounting for the external
+  billing consumer ("Caraka Cloud"). `Counter.Checkpoint` runs every
+  `--checkpoint-interval` (default 1m): collect fresh per-user
+  `EgressRecord`s straight from `nftx.LoadState`+`nftx.LoadEgressCounters`
+  (`BytesEgress` is the total across every assignment the user currently
+  owns; `Assignments []AssignmentEgress{PublicIP,PublicPort}` is just the
+  identity breakdown of which assignments contributed, no per-assignment
+  ID or byte amount; `NodeID` is `--node-id`, default `"1"`) ->
+  `nftx.ResetAllCounters` (one table-wide `nft reset counters table`,
+  which also resets `internal/counter`'s unrelated ingress counters —
+  accepted tradeoff, don't "fix" it back to a per-assignment reset loop)
+  -> append the snapshot to an on-disk append-only gob log
+  (`CheckpointLog`) -> if `--checkpoint-tcp-addr` is set, push the
+  *entire* pending backlog over TCP (`PushCheckpointTCP`) and clear the
+  log only on a confirmed success response — an outbox pattern, so a
+  failed push just accumulates and retries the whole backlog next tick.
+  An earlier HTTP variant of this push (`internal/billing/push.go`) was
+  kept dangling for a while, then deleted outright at explicit request —
+  don't reintroduce an HTTP push path without being asked.
 - `cmd/purwabaya` — CLI entrypoint, one subcommand per HTTP endpoint.
 
 ### nftables layout (see internal/nftx/render.go for exact rule text)
@@ -94,20 +148,29 @@ table ip purwabaya_filter {
 ```
 Filter chain priority `-110` is load-bearing: it must run before DNAT's
 `-100` so allow/drop decisions see the real public IP, not the post-NAT local
-address. `flush table` does NOT clear nftables **sets** — set contents need an
-explicit `flush set`, already handled in `render.go`; don't regress this.
+address. The `managed_ips` set is created once by `Bootstrap` (idempotent
+`add set`) and thereafter kept in sync incrementally — `add
+element`/`delete element` per assignment in `incremental.go` — never
+flushed wholesale; mutations don't touch the whole table anymore (see
+"Architecture" above), so there's no full-table-flush-vs-set-contents
+gotcha to worry about the way there was when `Render` still did a
+flush+rebuild on every mutation.
 
-### Dry-run / diff / backup contract
+### Dry-run / backup contract
 
 Every mutating `Manager` method takes a trailing `dryRun bool` and returns an
-extra `dryRunPath string`. Dry-run never calls `nftx.Apply`: it renders the
-would-be script, `nft -c -f` syntax-checks it, prepends a unified diff against
-the current live ruleset as `#`-comments (safe since nft comments run to
-end-of-line), and writes it to a temp `.conf` — nothing touches the kernel.
-Every real (non-dry-run) apply snapshots the current live ruleset (`nft list
-table`, verbatim, not a re-render) to `--backup-dir`/`$PURWABAYA_BACKUP_DIR`
-(default `/var/backups/purwabaya`) *before* applying; if the backup fails, the
-apply is refused. Preserve this ordering when touching `manager.go`'s `save()`.
+extra `dryRunPath string`. Dry-run never calls `nftx.Apply`: it writes the
+proposed small incremental script (see "Architecture" above) to a temp
+`.conf` file behind a `#`-commented header (`nftx.WriteDryRun`), and
+syntax-checks it with `nft -c -f` — nothing touches the kernel. There is no
+diff against the live ruleset anymore (there used to be, back when a
+mutation meant a full-table re-render worth diffing against; a small
+incremental script has nothing meaningful to diff). Every real
+(non-dry-run) apply snapshots the current live ruleset (`nft list table`,
+verbatim, not a re-render) to `--backup-dir`/`$PURWABAYA_BACKUP_DIR`
+(default `/var/backups/purwabaya`) *before* applying; if the backup fails,
+the apply is refused. Preserve this ordering when touching `manager.go`'s
+`applyScript()`.
 
 ### Known, deliberate constraints (don't try to "fix" these)
 
@@ -115,9 +178,17 @@ apply is refused. Preserve this ordering when touching `manager.go`'s `save()`.
   assignments — never both.
 - IPv4 only. No reboot persistence (purwabaya doesn't manage `/etc/nftables.conf`
   itself — that's the caller's init system's job).
-- `X-Session-Id` is presence-only audit metadata, not authentication — the API
-  must only ever be reachable from a private network segment. Don't add
-  identity verification here; that belongs in a layer in front of this API.
+- `X-Session-Id` is not required or checked at all by default — no
+  session mechanism, not even presence — and the API must still only ever
+  be reachable from a private network segment regardless. Real, opt-in
+  authentication is available via `$PURWABAYA_SESSION_AUTH` (see
+  `internal/sessionauth` above): it raises the bar against a caller *on*
+  that segment, it is not a substitute for network isolation. This used
+  to be a flat "don't add identity verification here, X-Session-Id is
+  always-required presence-only" constraint; that's been deliberately
+  superseded by this feature — don't revert either half of it (the
+  optional real auth, or the off-by-default no-op-when-disabled
+  behavior) back to always-on presence-only.
 - A public IP must never be assigned as an interface alias by purwabaya logic
   (BR-08) — routing the block to the gateway's interface is the upstream
   router's job, out of scope. (The Docker e2e test's gateway IP is aliased via
