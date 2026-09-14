@@ -52,7 +52,7 @@ func LoadKeyPair(path string) (*KeyPair, error) {
 // otherwise generates a fresh one and saves it there. This is what
 // cmdServe calls on every startup — so, unlike this package's earlier
 // in-memory-only behavior, a restart reuses the same key instead of
-// invalidating every previously-minted session and any externally-held
+// invalidating every previously-created session and any externally-held
 // copy of the public key. Deleting the file forces a new keypair to be
 // generated (and a new file written) on the next startup.
 func LoadOrGenerateKeyPair(path string) (*KeyPair, error) {
