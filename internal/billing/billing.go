@@ -23,9 +23,7 @@ import (
 type EgressRecord struct {
 	UserID      int32              // dikirim oleh caller saat assign
 	BytesEgress uint64             // total egress semua assignment milik user ini, sejak checkpoint terakhir (bukan lifetime total)
-	Timestamp   int64              // unix time, waktu snapshot ini diambil
 	Assignments []AssignmentEgress // ip+port assignment mana aja yang nyumbang ke BytesEgress
-	NodeID      string             // --node-id proses purwabaya yang ngumpulin record ini — buat bedain instance pas ada banyak purwabaya
 }
 
 // AssignmentEgress identifies one assignment (by its public ip+port)
@@ -39,14 +37,29 @@ type AssignmentEgress struct {
 type Counter struct {
 	mu     sync.RWMutex
 	data   []EgressRecord
-	nodeID string
+	nodeID int32
+
+	// checkpointMu serializes Checkpoint calls — it's reachable from two
+	// independent, concurrently-running callers (the background
+	// checkpoint ticker and the on-demand POST /billing/checkpoint
+	// endpoint, see cmd/purwabaya's cmdServe and httpapi's
+	// handleBillingCheckpoint), but the *CheckpointLog and *PushConn
+	// Checkpoint drives are each documented as not safe for concurrent
+	// use. A separate mutex from mu (not reused) since Checkpoint itself
+	// takes mu.RLock() partway through — locking mu for the whole call
+	// would deadlock against that.
+	checkpointMu sync.Mutex
 }
 
-// New creates an empty Counter. nodeID (see --node-id) is stamped onto
-// every EgressRecord CollectEgress builds, so downstream consumers (the
-// checkpoint file, the push to Caraka Cloud) can tell which purwabaya
-// instance a record came from.
-func New(nodeID string) *Counter {
+// New creates an empty Counter. nodeID (see --node-id, parsed from its
+// string flag value into int32 by cmdServe — sequential and bounded, no
+// reason for it to be free-form text) is stamped onto every
+// CheckpointEntry Counter.Checkpoint appends (not per-EgressRecord —
+// every record in one checkpoint tick came from the same purwabaya
+// instance, so it only needs saying once), so downstream consumers (the
+// checkpoint file, the push to Caraka Cloud) can tell which instance a
+// snapshot came from.
+func New(nodeID int32) *Counter {
 	return &Counter{nodeID: nodeID}
 }
 

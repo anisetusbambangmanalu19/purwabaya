@@ -1,8 +1,6 @@
 package billing
 
 import (
-	"time"
-
 	"equnix.asia/purwabaya/internal/nftx"
 )
 
@@ -27,8 +25,6 @@ func (c *Counter) CollectEgress() error {
 		return err
 	}
 
-	now := time.Now()
-
 	// order preserves first-seen order of user IDs (map iteration order
 	// is otherwise random in Go), so the resulting ledger is stable
 	// across ticks rather than shuffled every checkpoint.
@@ -43,7 +39,7 @@ func (c *Counter) CollectEgress() error {
 
 		rec, exists := byUser[a.UserID]
 		if !exists {
-			rec = &EgressRecord{UserID: a.UserID, Timestamp: now.Unix(), NodeID: c.nodeID}
+			rec = &EgressRecord{UserID: a.UserID}
 			byUser[a.UserID] = rec
 			order = append(order, a.UserID)
 		}
