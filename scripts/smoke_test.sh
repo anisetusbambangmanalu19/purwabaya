@@ -141,12 +141,12 @@ ip netns exec "$NS_REPLICA" ip link set lo up
 
 pass "netns + veth pair up ($IP_PRIMARY <-> $IP_REPLICA)"
 
-ip netns exec "$NS_REPLICA" "$BIN" serve --addr "0.0.0.0:$PORT" --node-id replica \
+ip netns exec "$NS_REPLICA" env PURWABAYA_SESSION_AUTH=0 "$BIN" serve --addr "0.0.0.0:$PORT" --node-id 2 \
   > /tmp/purwabaya-smoke-replica.log 2>&1 &
 REPLICA_PID=$!
 
-ip netns exec "$NS_PRIMARY" "$BIN" serve --addr "0.0.0.0:$PORT" \
-  --replicas "http://$IP_REPLICA:$PORT" --mode eventual --node-id primary \
+ip netns exec "$NS_PRIMARY" env PURWABAYA_SESSION_AUTH=0 "$BIN" serve --addr "0.0.0.0:$PORT" \
+  --replicas "http://$IP_REPLICA:$PORT" --mode eventual --node-id 1 \
   > /tmp/purwabaya-smoke-primary.log 2>&1 &
 PRIMARY_PID=$!
 

@@ -132,7 +132,7 @@ sudo nft -f /var/backups/purwabaya/purwabaya-backup-20260719T021518.820404742Z.c
 
 ```sh
 sudo ./purwabaya serve --addr :8080 \
-    --replicas http://mainwall-2:8080 --mode eventual --node-id primary
+    --replicas http://mainwall-2:8080 --mode eventual --node-id 1
 ```
 
 Full route list, request/response schemas, and error codes are in
@@ -149,7 +149,7 @@ Full route list, request/response schemas, and error codes are in
 | `GET /api/v1/assigned` | list every managed IP + mode + settings |
 | `POST /api/v1/rate-limit` | volumetric rate limit per IP |
 | `POST /api/v1/logging` | drop-only logging on/off per IP |
-| `POST /api/v1/session` | mint an opaque session id (convenience) |
+| `POST /api/v1/session` | create an opaque session id (convenience) |
 | `GET /api/v1/sync-status` / `POST /api/v1/resync` | replication recovery |
 | `POST /api/v1/billing/restore` | reload the egress ledger from `--checkpoint-path` on demand |
 
@@ -162,23 +162,35 @@ Every request — accepted or rejected — is written to the audit log
 (`--log-file`, see CLI section above) with method, path, session id,
 status, and duration, satisfying brief §9's "record which session did X".
 
-### Session header (not authentication)
+### Session header
 
-Every request must carry `X-Session-Id: <opaque string>`; a missing/empty
-header is rejected with `400`. **This is presence-only** — purwabaya does not
-verify who holds that session id. It exists purely for audit ("which
-session did X"), matching every mutation. Real access control is
-network-level.
+By default, `serve` requires real session authentication (see
+[docs/sessionauth.md](docs/sessionauth.md)): purwabaya loads/generates an
+RSA-2048 keypair (`--session-key-path`, default
+`/var/lib/purwabaya/session.pem`), a client fetches the public key
+(`purwabaya session-pubkey`, or any PEM tool against that file — there is
+deliberately no HTTP endpoint serving it), encrypts its own chosen session
+id with it (RSA-OAEP/SHA-256), and `POST`s the ciphertext to
+`/api/v1/session`. From then on `X-Session-Id` must be that same
+ciphertext, decrypted and checked on every request against an in-memory
+store with a 3-minute sliding idle timeout — a missing/invalid one gets
+`400 ERR_SESSION_REQUIRED` or `401 ERR_SESSION_INVALID`.
+
+Set `$PURWABAYA_SESSION_AUTH` to `0`/`false`/`off`/`no` on `serve` to
+disable this entirely: `X-Session-Id` is then not required or checked at
+all (a full no-op passthrough, not merely presence-only) — every request
+goes straight through regardless of the header.
 
 ### Deployment note — read before exposing this anywhere
 
-Because there is no identity verification behind `X-Session-Id`, **this
-API must only be reachable from the private network segment the
-orchestrator (Caraka Cloud) runs in.** Do not expose it publicly, and do
-not treat the session header as a substitute for authentication. If
-stronger guarantees are needed later (mTLS between the orchestrator and
-this service), add that as a layer in front of this API — it is additive,
-not a change to the business logic.
+Even with session auth on (the default), it only raises the bar against a
+caller already on the segment — it is not a substitute for network
+isolation. **This API must only be reachable from the private network
+segment the orchestrator (Caraka Cloud) runs in**, regardless of which
+session mode is in use. Do not expose it publicly. If stronger guarantees are needed
+later (mTLS between the orchestrator and this service), add that as a
+layer in front of this API — it is additive, not a change to the business
+logic.
 
 ### Replication ("mainwall")
 

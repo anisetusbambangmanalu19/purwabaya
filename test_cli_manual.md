@@ -24,15 +24,15 @@ sudo nft delete table ip purwabaya_nat 2>/dev/null; sudo nft delete table ip pur
 **Expected result:**
 > No output (tables deleted or didn't exist)
 
-### Create the billing checkpoint directory
+### (Optional) Create the billing checkpoint directory ahead of time
 ```bash
 sudo mkdir -p /mnt/nvme/billing
 ```
 
 **Expected result:**
-> No output. Needed before starting `serve` — `Restore()` at startup tolerates
-> a missing directory (treated as fresh start), but the checkpoint loop's
-> periodic write fails every interval if the directory doesn't exist yet.
+> No output. Not actually required — `OpenCheckpointLog` creates the
+> directory automatically if it's missing — but doing it upfront means
+> the very first checkpoint write doesn't have to.
 
 ---
 
@@ -359,9 +359,10 @@ ls -la /mnt/nvme/billing/checkpoint.gob
 ```
 
 **Expected result:**
-> File exists. Ledger is populated per-assignment by the egress collect loop
-> (`CollectEgress`, same interval as `--counter-interval`) whenever there's an
-> active assignment with egress traffic — empty only if nothing's assigned yet
+> File exists. `CollectEgress` runs as the first step of every checkpoint
+> tick (`--checkpoint-interval`, not `--counter-interval` — that flag now
+> only drives the unrelated ingress counter) whenever there's an active
+> assignment with egress traffic — empty only if nothing's assigned yet
 > or no egress traffic has flowed through an assigned IP.
 
 ### Stop and restart the server, confirm Restore doesn't error

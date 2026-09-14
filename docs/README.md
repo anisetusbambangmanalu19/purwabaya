@@ -5,6 +5,7 @@ For the HTTP API, see [openapi.yaml](../openapi.yaml).
 
 - [equnix.asia/purwabaya/internal/replication](replication.md)
 - [equnix.asia/purwabaya/cmd/purwabaya](cmd-purwabaya.md)
+- [equnix.asia/purwabaya/internal/sessionauth](sessionauth.md)
 - [equnix.asia/purwabaya/internal/httpapi](httpapi.md)
 - [equnix.asia/purwabaya/internal/manager](manager.md)
 - [equnix.asia/purwabaya/internal/pipelog](pipelog.md)

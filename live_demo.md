@@ -28,9 +28,9 @@ sudo nft delete table ip purwabaya_filter 2>/dev/null
 sudo mkdir -p /mnt/nvme/billing
 ```
 
-> `mkdir -p /mnt/nvme/billing` is needed before `serve` starts — the billing
-> checkpoint loop writes there periodically and fails every interval if the
-> directory doesn't exist yet.
+> Not actually required — `OpenCheckpointLog` creates the directory
+> automatically if it's missing — but doing it upfront means the very
+> first checkpoint write doesn't have to.
 
 ---
 
@@ -38,23 +38,27 @@ sudo mkdir -p /mnt/nvme/billing
 
 Short intervals so the demo doesn't need to wait long:
 
+Session auth is on by default now; this demo walks through the simpler
+presence-only flow, so it's disabled here with `PURWABAYA_SESSION_AUTH=0`:
+
 ```bash
-sudo ./purwabaya serve --addr ":$PORT" --counter-interval 3s \
+sudo PURWABAYA_SESSION_AUTH=0 ./purwabaya serve --addr ":$PORT" --counter-interval 3s \
   --checkpoint-path /mnt/nvme/billing/checkpoint-demo.gob --checkpoint-interval 5s
 ```
 
 **Expected:**
 ```
-[purwabaya] counter collector started (interval=3s, output=/var/log/purwabaya/counters.json)
-[purwabaya] purwabaya HTTP API listening on :8080 (replication mode=eventual, peers=[])
+<date> <time> counter collector started (interval=3s, output=/var/log/purwabaya/counters.json)
+<date> <time> purwabaya HTTP API listening on :8080 (replication mode=eventual, peers=[])
 ```
 
 ---
 
-## 3. Mint a session
+## 3. Create a session
 
-`X-Session-Id` is presence-only (FR-18/§9) — no identity behind it, just an
-audit-trail marker.
+With session auth disabled (as started above), `X-Session-Id` is
+presence-only (FR-18/§9) — no identity behind it, just an audit-trail
+marker.
 
 ```bash
 curl -sS -X POST "http://localhost:$PORT/api/v1/session"
@@ -159,7 +163,7 @@ curl -sS -X POST "http://localhost:$PORT/api/v1/firewall/whitelist" \
 ```
 
 ```bash
-cat /tmp/purwabaya-dryrun-....conf   # opens with a unified diff vs the live ruleset
+cat /tmp/purwabaya-dryrun-....conf   # the small add/insert script this whitelist would run, as a commented preview
 sudo nft list table ip purwabaya_filter | grep 198.51.100.50   # expect: no match
 ```
 
@@ -240,7 +244,6 @@ your box, the counter just stays at 0, which is still fine to talk through.
 ```bash
 sudo ip addr add "$LOCAL_PORT_IP/32" dev lo
 curl -sS --interface "$LOCAL_PORT_IP" --max-time 2 http://example.com -o /dev/null
-sleep 4   # let the 3s egress-collect loop poll at least once
 sudo nft list counter ip purwabaya_filter "egress_${SEQ_PORT_A}"
 ```
 
@@ -251,7 +254,12 @@ otherwise still 0 (harmless for the rest of the demo).
 
 ## 14. GET /billing — per-user egress totals
 
+`GET /billing` reads from the in-memory ledger, which only gets populated
+once a checkpoint tick (`--checkpoint-interval`, 5s above) has collected
+at least once — force one on demand instead of waiting:
+
 ```bash
+curl -sS -X POST -H "X-Session-Id: $SID" "http://localhost:$PORT/api/v1/billing/checkpoint"
 curl -sS -H "X-Session-Id: $SID" "http://localhost:$PORT/api/v1/billing"
 curl -sS -H "X-Session-Id: $SID" "http://localhost:$PORT/api/v1/billing?user_id=$USER_PORT_A"
 ```

@@ -17,18 +17,31 @@ sudo mkdir -p /mnt/nvme/billing
 > means the very first checkpoint write doesn't have to.
 
 ### Build and start server
+
+Session auth is on by default now — the rest of this file predates that
+and walks through the no-op-passthrough path only, so disable it with
+`PURWABAYA_SESSION_AUTH=0` for these commands to work as written:
 ```bash
 make build
-sudo ./purwabaya serve --counter-interval 5s
+sudo PURWABAYA_SESSION_AUTH=0 ./purwabaya serve --counter-interval 5s
 ```
 
 **Expected result:**
 ```
-[purwabaya] counter collector started (interval=5s, output=/var/log/purwabaya/counters.json)
-[purwabaya] purwabaya HTTP API listening on :8080 (replication mode=eventual, peers=[])
+<date> <time> counter collector started (interval=5s, output=/var/log/purwabaya/counters.json)
+<date> <time> purwabaya HTTP API listening on :8080 (replication mode=eventual, peers=[])
 ```
 
-### Get session ID (required for all requests)
+### Get a session ID
+
+`$PURWABAYA_SESSION_AUTH=0` is set in the command above, so
+`X-Session-Id` isn't actually required or checked by anything below —
+every `curl` in this file still sends it purely so the audit log
+(`--log-file`) has something meaningful in its `session=` field, not
+because a request would be rejected without it. Testing real session
+auth (the default — encrypted session creation via `/session`) isn't
+covered in this file yet.
+
 ```bash
 curl -X POST http://192.168.8.90:8080/api/v1/session
 ```
@@ -255,7 +268,7 @@ curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/assigned | python3 
 curl -H "X-Session-Id: $SID" http://192.168.8.90:8080/api/v1/billing
 ```
 
-**Expected result (array of per-user totals, sorted by user_id; only populated once the egress collect loop has run at least once — see `--counter-interval` on `serve`):**
+**Expected result (array of per-user totals, sorted by user_id; only populated once a checkpoint tick has collected at least once — see `--checkpoint-interval` on `serve`, or force one with `POST /billing/checkpoint`, Test 18b):**
 ```json
 [
   {"user_id": 101, "bytes_egress": 0},
@@ -288,7 +301,7 @@ curl -H "X-Session-Id: $SID" "http://192.168.8.90:8080/api/v1/billing?user_id=no
 }
 ```
 
-> Note: `bytes_egress` reads 0 until real egress traffic actually flows through an assigned IP and the collect loop (`billingCounter.StartEgressCollectLoop`, same interval as `--counter-interval`) polls it — the named nftables counter itself (`egress_<sequence>`) can be inspected directly with `sudo nft list counter ip purwabaya_filter egress_<sequence>` for a quicker sanity check that traffic is being counted at all.
+> Note: `bytes_egress` reads 0 until real egress traffic actually flows through an assigned IP and a checkpoint tick (`Counter.Checkpoint`, driven by `--checkpoint-interval`, not `--counter-interval` — that flag now only drives the unrelated ingress counter in `internal/counter`) collects it — the named nftables counter itself (`egress_<sequence>`) can be inspected directly with `sudo nft list counter ip purwabaya_filter egress_<sequence>` for a quicker sanity check that traffic is being counted at all.
 
 ---
 
@@ -467,8 +480,8 @@ configured `--checkpoint-path` — the request body can't override it.
 
 ```bash
 # Let at least one checkpoint interval pass first so the file exists
-# (default every 1h — pass a much shorter --checkpoint-interval to serve
-# for this test, e.g. 5s, so you don't have to wait an hour).
+# (default every 1m — pass a shorter --checkpoint-interval to serve
+# for this test, e.g. 5s, if even a minute is too long to wait).
 ls -la /mnt/nvme/billing/checkpoint.gob
 
 curl -X POST http://192.168.8.90:8080/api/v1/billing/restore \
@@ -502,6 +515,67 @@ curl -X POST http://192.168.8.90:8080/api/v1/billing/restore \
 }
 ```
 
+## Test 18b: Billing checkpoint on demand (`POST /billing/checkpoint`)
+
+Triggers the exact same cycle the background loop runs every
+`--checkpoint-interval`: rebuilds the ledger from the live kernel
+counters, unconditionally resets every counter in the table at once
+(`nft reset counters table` — also resets the unrelated ingress counters
+`internal/counter` polls), appends the snapshot to `checkpoint.gob`,
+then — if `--checkpoint-tcp-addr` is set (default
+`dev.caraka.cloud:9280`, experimental) — pushes *everything currently
+pending* in `checkpoint.gob` (this tick's entry plus any earlier ones
+still undelivered) over raw TCP in one request (see
+`internal/billing/pushtcp.go`). Useful to force a checkpoint immediately
+instead of waiting out a full (default `1m`) interval.
+
+```bash
+curl -X POST http://192.168.8.90:8080/api/v1/billing/checkpoint \
+  -H "X-Session-Id: $SID"
+```
+
+**Expected result:**
+```json
+{
+  "status": "ok"
+}
+```
+
+Confirm it actually ran: `GET /billing` should read back near-zero egress
+right away for whatever assignments were just snapshotted — the counter
+flush always happens, regardless of the push outcome. What differs is
+`checkpoint.gob` itself:
+
+- **Push succeeded** — the file gets cleared (`ls -la
+  /mnt/nvme/billing/checkpoint.gob` shows size back near 0). It's an
+  outbox, not a permanent history: once delivered, there's nothing left
+  to keep locally.
+- **Push failed** (check the server log for `checkpoint: tcp push
+  failed, will retry next checkpoint`) — the file is left alone, size
+  grew instead of clearing. The next checkpoint (on-demand or the
+  background tick) will retry with this entry still included, bundled
+  with whatever new one it appends.
+
+(There used to also be a separate HTTP push here, with no CLI flag for
+it — `internal/billing/push.go` — pulled out of `Counter.Checkpoint`'s
+active flow, then deleted outright at explicit request; the file no
+longer exists in this repo.)
+
+```bash
+# Error case: server started with a checkpoint dir it couldn't create/open
+# (checkpointing disabled for this run — see cmdServe's startup log)
+curl -X POST http://192.168.8.90:8080/api/v1/billing/checkpoint \
+  -H "X-Session-Id: $SID"
+```
+
+**Expected result:**
+```json
+{
+  "error": "checkpointing is disabled for this run",
+  "code": "ERR_INTERNAL"
+}
+```
+
 ---
 
 ## Test 19: Replication (`--replicas`, "mainwall" peers — needs two separate hosts)
@@ -526,7 +600,7 @@ primary" below.
 
 ```bash
 # PRIMARY_HOST, no --replicas yet:
-sudo ./purwabaya serve --node-id primary
+sudo PURWABAYA_SESSION_AUTH=0 ./purwabaya serve --node-id 1
 curl -X POST http://192.168.8.90:8080/api/v1/session
 export SID="<paste_session_id_here>"
 
@@ -542,12 +616,12 @@ sudo pkill purwabaya
 
 ```bash
 # REPLICA_HOST, fresh, no prior state:
-sudo ./purwabaya serve --node-id replica1
+sudo PURWABAYA_SESSION_AUTH=0 ./purwabaya serve --node-id 2
 ```
 
 ```bash
 # PRIMARY_HOST again, NOW with --replicas set for the first time:
-sudo ./purwabaya serve --replicas http://REPLICA_HOST:8080 --mode eventual --node-id primary
+sudo PURWABAYA_SESSION_AUTH=0 ./purwabaya serve --replicas http://REPLICA_HOST:8080 --mode eventual --node-id 1
 
 # without calling /resync or anything else manually:
 curl -H "X-Session-Id: $SID" http://REPLICA_HOST:8080/api/v1/assigned
@@ -561,7 +635,7 @@ nobody had to call `/resync` or manually re-create it.
 ```bash
 # restart the primary once more (replica already caught up this time)
 sudo pkill purwabaya
-sudo ./purwabaya serve --replicas http://REPLICA_HOST:8080 --mode eventual --node-id primary
+sudo PURWABAYA_SESSION_AUTH=0 ./purwabaya serve --replicas http://REPLICA_HOST:8080 --mode eventual --node-id 1
 ```
 
 **Expected result:** no errors, no duplicate assignment on the replica —
@@ -589,7 +663,7 @@ curl -H "X-Session-Id: $SID" http://REPLICA_HOST:8080/api/v1/assigned
 
 **Expected result:** `192.168.8.98` shows up on the replica too, with the
 same `sequence`/ID the primary generated (`X-Assigned-Id` keeps them in
-sync). The same `$SID` works on the replica without minting a separate
+sync). The same `$SID` works on the replica without creating a separate
 session there — `X-Session-Id` is presence-only, not real auth.
 
 ### 2. Loop prevention
@@ -650,7 +724,7 @@ scratch location:
 
 ```bash
 sudo mkdir -p /tmp/pipelog-test
-sudo ./purwabaya serve \
+sudo PURWABAYA_SESSION_AUTH=0 ./purwabaya serve \
   --pipe-snapshot-path /tmp/pipelog-test/snapshot.gob --pipe-snapshot-interval 5s \
   --pipe-transaction-path /tmp/pipelog-test/transactions.gob
 ```
@@ -680,11 +754,13 @@ ls -la /tmp/pipelog-test/snapshot.gob
 **Expected result:** `snapshot.gob` exists and is non-empty while `nc` is
 still connected (it contains the pipe as a `LivePipe`); after closing the
 session and waiting past `--pipe-snapshot-interval` again, the next
-snapshot no longer lists it. There's no `dumpcheckpoint`-style inspector
-for this file yet (only the billing checkpoint has one) — a quick
-throwaway Go program calling `pipelog.Tracker.Restore` + printing the
-result is the way to actually decode it if you need to see the contents,
-not just confirm size/mtime changes.
+snapshot no longer lists it. There's no standalone inspector CLI for
+this file (the earlier `cmd/dumpcheckpoint` — which decoded the billing
+checkpoint file — was removed outright, not kept around for other
+formats) — a quick throwaway Go program calling `pipelog.Tracker.Restore`
+(or, for the billing checkpoint file, `billing.DecodeCheckpointEntries`)
+and printing the result is the way to actually decode either file if you
+need to see the contents, not just confirm size/mtime changes.
 
 ```bash
 ls -la /tmp/pipelog-test/transactions.gob
@@ -750,5 +826,6 @@ sudo rm -f /mnt/nvme/billing/checkpoint.gob
 | 16 | Deassign same sequence twice | POST | Second call 404s — RuleMapping entry removed after first success |
 | 17 | `/assign/port` `proto=icmp` | POST | Allows ping only — whitelist/blacklist can't scope to ICMP (no proto field), port=0/port-scoped ACL either opens everything or excludes icmp entirely |
 | 18 | `/billing/restore` | POST | Reloads ledger from `--checkpoint-path` on demand; replaces (doesn't merge) in-memory data; corrupt file returns ERR_INTERNAL |
+| 18b | `/billing/checkpoint` | POST | Triggers a checkpoint on demand (snapshot + unconditional counter reset + optional TCP outbox push of all pending entries), same as the background loop; failed push leaves the file for retry, doesn't undo the reset; ERR_INTERNAL if checkpointing is disabled for this run |
 | 19 | `--replicas`/`/sync-status`/`/resync` | POST/GET | Bootstrap replays pre-existing state to a new peer automatically on startup (idempotent, 409-tolerant); replica gets the same ID; no re-forward loop; eventual mode fails soft + resyncs; strict mode fails the primary too. Needs two separate hosts. |
 | 20 | `--pipe-snapshot-path`/`--pipe-transaction-path` | n/a | PWSYN/PWFIN logged on connection open/close; snapshot has live pipes, transaction log gets a record on close; both rules removed on deassign |

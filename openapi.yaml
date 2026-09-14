@@ -319,9 +319,34 @@ paths:
       tags: [session]
       security: []
       summary: >
-        Mint a fresh opaque session id. Convenience only — performs no
-        identity verification (FR-19). Callers may also supply their own
-        X-Session-Id without ever calling this endpoint.
+        Creates a session. Behavior depends on whether $PURWABAYA_SESSION_AUTH
+        is disabled on the server (see the sessionId security scheme note):
+        enabled (default) — the caller must POST encrypted_session, a
+        base64-encoded RSA-OAEP(SHA-256) ciphertext of a session id the
+        caller itself chose, encrypted with purwabaya's public key
+        (fetch it via the `purwabaya session-pubkey` CLI subcommand, run
+        on the same host, or any standard PEM tooling against
+        --session-key-path — there is deliberately no HTTP endpoint that
+        serves it). purwabaya decrypts it and remembers the plaintext id as
+        valid (3-minute sliding idle timeout) for future requests that
+        present it via X-Session-Id; disabled ($PURWABAYA_SESSION_AUTH set
+        to 0/false/off/no) — creates a fresh opaque session id, convenience
+        only, performs no identity verification (FR-19), callers may also
+        supply their own X-Session-Id without ever calling this endpoint.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                encrypted_session:
+                  type: string
+                  description: >
+                    Required unless $PURWABAYA_SESSION_AUTH is disabled.
+                    Base64-encoded RSA-OAEP(SHA-256) ciphertext of a
+                    caller-chosen session id, encrypted with purwabaya's
+                    public key.
       responses:
         "201":
           description: Created
@@ -330,7 +355,20 @@ paths:
               schema:
                 type: object
                 properties:
-                  session_id: { type: string }
+                  session_id:
+                    type: string
+                    description: Only present when session auth is disabled.
+                  status:
+                    type: string
+                    description: Only present when session auth is enabled ("ok").
+                  node_id:
+                    type: integer
+                    description: >
+                      Only present when session auth is enabled. Echoes
+                      this node's --node-id in plain so the caller can
+                      confirm which node it's talking to without waiting
+                      for the first checkpoint push.
+        "400": { $ref: "#/components/responses/BadRequest" }
 
   /sync-status:
     get:
@@ -350,12 +388,13 @@ paths:
       tags: [billing]
       summary: >
         Report egress bytes since the last checkpoint per user_id (dev
-        plan §4), from the in-memory billing ledger populated by the
-        egress collect loop. Not a lifetime total — each assignment's
-        kernel counter is reset to zero right after being checkpointed,
-        so this reflects the current period only; the full history lives
-        in the append-only checkpoint log on disk. A user_id with more
-        than one assignment has them summed.
+        plan §4), from the in-memory billing ledger, rebuilt from scratch
+        on every checkpoint tick (--checkpoint-interval). Not a lifetime
+        total — every counter in the table is reset to zero right after
+        being snapshotted (one nft reset counters table command, not a
+        per-assignment loop), so this reflects the current period only;
+        the full history lives in the append-only checkpoint log on disk.
+        A user_id with more than one assignment has them summed.
       parameters:
         - name: user_id
           in: query
@@ -392,6 +431,34 @@ paths:
               schema: { $ref: "#/components/schemas/StatusResponse" }
         "500": { $ref: "#/components/responses/InternalError" }
 
+  /billing/checkpoint:
+    post:
+      tags: [billing]
+      summary: >
+        Trigger a checkpoint on demand — the same cycle the background
+        loop runs every --checkpoint-interval: rebuild the ledger from
+        the live kernel counters, unconditionally reset every counter in
+        the table at once (nft reset counters table — this also resets
+        the unrelated ingress counters internal/counter polls), append
+        the snapshot to the checkpoint file, then (if
+        --checkpoint-tcp-addr is set, see internal/billing.PushConn.Push)
+        push everything currently pending in the checkpoint file — this
+        tick's entry plus any earlier ones still undelivered — over a
+        persistent raw TCP connection in one request. The checkpoint file
+        acts as a delivery outbox: cleared on a successful push, left
+        alone (and retried alongside the next tick) on failure, so
+        nothing is lost. Lets an operator test the push endpoint or force
+        a period boundary without waiting out the full interval. Returns
+        500 if checkpointing is disabled for this run (the checkpoint
+        file couldn't be opened at startup).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusResponse" }
+        "500": { $ref: "#/components/responses/InternalError" }
+
   /resync:
     post:
       tags: [replication]
@@ -420,11 +487,20 @@ components:
       in: header
       name: X-Session-Id
       description: >
-        Required on every request (FR-18). Presence is enforced; the value
-        is opaque and NOT verified against any identity/session store —
-        this module does no authentication. Real access control is
-        network-level: this API must only be reachable from the private
-        segment Caraka Cloud runs in (see BR-07, README "Deployment").
+        By default this header is required (FR-18, 400
+        ERR_SESSION_REQUIRED if missing/empty) and its value must match a
+        session currently considered valid by the server's in-memory
+        store (created via the encrypted-session flow on POST /session,
+        see internal/sessionauth) — a 401 ERR_SESSION_INVALID otherwise.
+        Set env var $PURWABAYA_SESSION_AUTH to 0/false/off/no on the
+        server to disable this entirely: there is then no session
+        mechanism at all — this header is not required and nothing
+        checks it; a caller may send an arbitrary value for its own
+        audit-log trail, or send nothing. Either way, real access control
+        is still network-level: this API must only be reachable from the
+        private segment Caraka Cloud runs in (see BR-07, README
+        "Deployment") — session auth raises the bar against a caller
+        already on that segment, it does not replace network isolation.
 
   responses:
     BadRequest:
@@ -468,6 +544,7 @@ components:
             - ERR_CONFLICT
             - ERR_INTERNAL
             - ERR_SESSION_REQUIRED
+            - ERR_SESSION_INVALID
             - ERR_BAD_JSON
             - ERR_REPLICA_SYNC
             - ERR_REPLICA_SYNC

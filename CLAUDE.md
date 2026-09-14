@@ -74,17 +74,19 @@ Package responsibilities:
   mapping on a public IP tears down that IP's whole managed state; siblings
   don't), dry-run/backup orchestration around `nftx`. `manager_integration_test.go`
   drives the real kernel, needs root.
-- `internal/httpapi` — HTTP handlers + `sessionMiddleware` (no-op
-  passthrough — `X-Session-Id` not required or checked — by default;
-  upgraded to required + real encrypted-session auth when
-  `$PURWABAYA_SESSION_AUTH` is set, see `internal/sessionauth`) +
-  `loggingMiddleware` (audit trail).
+- `internal/httpapi` — HTTP handlers + `sessionMiddleware` (required +
+  real encrypted-session auth by default; downgraded to a no-op
+  passthrough — `X-Session-Id` not required or checked — only when
+  `$PURWABAYA_SESSION_AUTH` is explicitly set to `0`/`false`/`off`/`no`,
+  see `internal/sessionauth`) + `loggingMiddleware` (audit trail).
 - `internal/sessionauth` — `serve` loads an RSA-2048 keypair from
   `--session-key-path` (default `/var/lib/purwabaya/session.pem`) on
   every startup, unconditionally, generating and saving a fresh one the
   first time and reusing it on later restarts (`LoadOrGenerateKeyPair`,
-  PKCS#1 PEM, `0600`). Backs client session auth (opt-in,
-  `$PURWABAYA_SESSION_AUTH`, off by default): a client encrypts its own
+  PKCS#1 PEM, `0600`). Backs client session auth (on by default; set
+  `$PURWABAYA_SESSION_AUTH` to `0`/`false`/`off`/`no` to disable — a
+  deliberate default-on flip from this feature's original opt-in/off-by-
+  default posture, changed at explicit request): a client encrypts its own
   chosen session id with the public key (RSA-OAEP/SHA-256 — fetch it via
   `purwabaya session-pubkey` (reads `--session-key-path` directly, no
   running serve process needed) or any standard tool that reads PEM, e.g.
@@ -123,7 +125,7 @@ Package responsibilities:
   accepted tradeoff, don't "fix" it back to a per-assignment reset loop)
   -> append the snapshot to an on-disk append-only gob log
   (`CheckpointLog`) -> if `--checkpoint-tcp-addr` is set, push the
-  *entire* pending backlog over TCP (`PushCheckpointTCP`) and clear the
+  *entire* pending backlog over TCP (`PushConn.Push`) and clear the
   log only on a confirmed success response — an outbox pattern, so a
   failed push just accumulates and retries the whole backlog next tick.
   An earlier HTTP variant of this push (`internal/billing/push.go`) was
@@ -178,17 +180,18 @@ the apply is refused. Preserve this ordering when touching `manager.go`'s
   assignments — never both.
 - IPv4 only. No reboot persistence (purwabaya doesn't manage `/etc/nftables.conf`
   itself — that's the caller's init system's job).
-- `X-Session-Id` is not required or checked at all by default — no
-  session mechanism, not even presence — and the API must still only ever
-  be reachable from a private network segment regardless. Real, opt-in
-  authentication is available via `$PURWABAYA_SESSION_AUTH` (see
-  `internal/sessionauth` above): it raises the bar against a caller *on*
-  that segment, it is not a substitute for network isolation. This used
-  to be a flat "don't add identity verification here, X-Session-Id is
-  always-required presence-only" constraint; that's been deliberately
-  superseded by this feature — don't revert either half of it (the
-  optional real auth, or the off-by-default no-op-when-disabled
-  behavior) back to always-on presence-only.
+- `X-Session-Id` requires real encrypted-session auth by default (see
+  `internal/sessionauth` above); set `$PURWABAYA_SESSION_AUTH` to
+  `0`/`false`/`off`/`no` to fall back to a no-op passthrough (no session
+  mechanism, not even presence). Either way, the API must still only
+  ever be reachable from a private network segment — real auth raises
+  the bar against a caller *on* that segment, it is not a substitute for
+  network isolation. This constraint used to be a flat "don't add
+  identity verification here, X-Session-Id is always-required
+  presence-only" rule; that was superseded by the opt-in real-auth
+  feature, which itself was then flipped from off-by-default to
+  on-by-default at explicit request — don't revert any of this back to
+  always-on presence-only without being asked.
 - A public IP must never be assigned as an interface alias by purwabaya logic
   (BR-08) — routing the block to the gateway's interface is the upstream
   router's job, out of scope. (The Docker e2e test's gateway IP is aliased via
