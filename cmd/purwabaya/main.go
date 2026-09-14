@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -145,6 +146,8 @@ nft(8) script to a temp .conf for review, without touching the live ruleset):
   serve                  [--addr :8080] [--replicas host1,host2] [--mode eventual|strict] [--node-id N]
                          [--counter-interval 60s]
                          [--checkpoint-path /mnt/nvme/billing/checkpoint.gob] [--checkpoint-interval 1m]
+                         [--checkpoint-tcp-addr host:port]
+                         [--session-key-path /var/lib/purwabaya/session.pem]
                          [--arp-proxy-iface eth0] [--arp-proxy-interval 30s]
                          [--pipe-snapshot-path /mnt/nvme/pipelog/snapshot.gob] [--pipe-snapshot-interval 60s]
                          [--pipe-transaction-path /mnt/nvme/pipelog/transactions.gob]
@@ -377,16 +380,52 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	addr := fs.String("addr", ":8080", "listen address")
 	replicas := fs.String("replicas", "", "comma-separated replica base URLs")
 	mode := fs.String("mode", "eventual", "replication mode: eventual|strict")
-	nodeID := fs.String("node-id", "1", "this node's identifier (X-Replicated-From) — numbered, since a deployment can have many purwabaya instances")
+	nodeID := fs.String("node-id", "1", "this node's identifier (X-Replicated-From, and billing's numbered NodeID — must parse as int32)")
 	counterInterval := fs.Duration("counter-interval", counter.DefaultInterval, "counter polling interval")
 	checkpointPath := fs.String("checkpoint-path", billing.DefaultCheckpointPath, "billing checkpoint file path")
 	checkpointInterval := fs.Duration("checkpoint-interval", billing.DefaultCheckpointInterval, "billing checkpoint interval")
+	checkpointTCPAddr := fs.String("checkpoint-tcp-addr", billing.DefaultPushTCPAddr, "Caraka Cloud raw TCP checkpoint ingest address (empty disables the push)")
+	sessionKeyPath := fs.String("session-key-path", sessionauth.DefaultKeyPath, "RSA keypair file for session auth (loaded/generated unconditionally; only enforced when $PURWABAYA_SESSION_AUTH is set)")
 	arpProxyIface := fs.String("arp-proxy-iface", "", "interface to answer ARP on for managed public IPs (empty disables, requires CAP_NET_RAW)")
 	arpProxyInterval := fs.Duration("arp-proxy-interval", arpproxy.DefaultInterval, "arp proxy resync interval")
 	pipeSnapshotPath := fs.String("pipe-snapshot-path", pipelog.DefaultSnapshotPath, "TCP pipe live-snapshot file path")
 	pipeSnapshotInterval := fs.Duration("pipe-snapshot-interval", pipelog.DefaultSnapshotInterval, "TCP pipe snapshot interval")
 	pipeTransactionPath := fs.String("pipe-transaction-path", pipelog.DefaultTransactionPath, "TCP pipe finished-transaction log path")
 	fs.Parse(args)
+
+	nodeIDInt, err := strconv.ParseInt(*nodeID, 10, 32)
+	if err != nil {
+		return fmt.Errorf("--node-id: %w", err)
+	}
+	nodeIDInt32 := int32(nodeIDInt)
+
+	// sessionKey is loaded/generated unconditionally regardless of whether
+	// session auth is actually enforced — see internal/sessionauth's
+	// package doc comment and CLAUDE.md's sessionauth section.
+	sessionKey, err := sessionauth.LoadOrGenerateKeyPair(*sessionKeyPath)
+	if err != nil {
+		return fmt.Errorf("session key: %w", err)
+	}
+	sessionStore := sessionauth.NewStore(sessionauth.DefaultTimeout)
+	// Session auth defaults ON — set $PURWABAYA_SESSION_AUTH to "0", "false",
+	// "off" or "no" to disable it. This is a deliberate deviation from the
+	// package's original off-by-default posture, changed at explicit
+	// request; any other/unset value (including "1", "true", or empty)
+	// keeps it enabled.
+	sessionAuthEnabled := true
+	switch strings.ToLower(os.Getenv("PURWABAYA_SESSION_AUTH")) {
+	case "0", "false", "off", "no":
+		sessionAuthEnabled = false
+	}
+
+	logger.Printf("serve flags: addr=%s replicas=%s mode=%s node-id=%s counter-interval=%s "+
+		"checkpoint-path=%s checkpoint-interval=%s checkpoint-tcp-addr=%s "+
+		"session-key-path=%s arp-proxy-iface=%s arp-proxy-interval=%s pipe-snapshot-path=%s "+
+		"pipe-snapshot-interval=%s pipe-transaction-path=%s session-auth-enabled=%v",
+		*addr, *replicas, *mode, *nodeID, *counterInterval,
+		*checkpointPath, *checkpointInterval, *checkpointTCPAddr,
+		*sessionKeyPath, *arpProxyIface, *arpProxyInterval, *pipeSnapshotPath,
+		*pipeSnapshotInterval, *pipeTransactionPath, sessionAuthEnabled)
 
 	var peers []string
 	if *replicas != "" {
@@ -441,16 +480,24 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	// never block purwabaya's primary NAT/firewall function from starting.
 	// Opening the (append-only) checkpoint log is the same posture: if it
 	// fails, checkpointing is just disabled rather than failing startup.
-	billingCounter := billing.New(*nodeID)
+	billingCounter := billing.New(nodeIDInt32)
 	if err := billingCounter.Restore(*checkpointPath); err != nil {
 		logger.Printf("billing checkpoint restore failed, starting with an empty ledger: %v", err)
 	}
+
+	// checkpointTCP is nil (push disabled) when --checkpoint-tcp-addr is
+	// empty — see billing.Counter.StartCheckpointLoop's doc comment.
+	var checkpointTCP *billing.PushConn
+	if *checkpointTCPAddr != "" {
+		checkpointTCP = billing.NewPushConn(*checkpointTCPAddr, nodeIDInt32)
+	}
+
 	var stopCheckpointLoop func()
 	checkpointLog, err := billing.OpenCheckpointLog(*checkpointPath)
 	if err != nil {
 		logger.Printf("billing checkpoint log open failed, checkpointing disabled: %v", err)
 	} else {
-		stopCheckpointLoop = billingCounter.StartCheckpointLoop(*checkpointInterval, checkpointLog)
+		stopCheckpointLoop = billingCounter.StartCheckpointLoop(*checkpointInterval, checkpointLog, checkpointTCP)
 	}
 
 	// TCP pipe logging (snapshot of live pipes + append-only log of
@@ -475,7 +522,7 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 		logger.Printf("pipelog journal tail failed to start, TCP pipes will not be tracked: %v", err)
 	}
 
-	srv := httpapi.New(m, repl, logger, billingCounter, *checkpointPath)
+	srv := httpapi.New(m, repl, logger, billingCounter, *checkpointPath, checkpointLog, checkpointTCP, sessionKey, sessionStore, sessionAuthEnabled, nodeIDInt32)
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),
@@ -533,6 +580,11 @@ func cmdServe(m *manager.Manager, args []string, logger *log.Logger) error {
 	if checkpointLog != nil {
 		if err := checkpointLog.Close(); err != nil {
 			logger.Printf("billing checkpoint log close error: %v", err)
+		}
+	}
+	if checkpointTCP != nil {
+		if err := checkpointTCP.Close(); err != nil {
+			logger.Printf("billing checkpoint tcp push close error: %v", err)
 		}
 	}
 	stopPipeSnapshotLoop()

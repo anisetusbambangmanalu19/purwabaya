@@ -1,13 +1,20 @@
 // Package httpapi exposes the Manager's 10 functions as an HTTP JSON API
-// (brief §8), guarded by a lightweight session-id-presence check (§9), and
-// forwards every mutating call to configured replica(s) (§10).
+// (brief §8), guarded by real encrypted-session authentication via
+// internal/sessionauth by default — downgraded to a no-op passthrough
+// (X-Session-Id not required or checked at all, per §9's original
+// presence-only posture) only when $PURWABAYA_SESSION_AUTH is set to
+// 0/false/off/no (see cmdServe/sessionMiddleware) — and forwards every
+// mutating call to configured replica(s) (§10).
 package httpapi
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -19,15 +26,22 @@ import (
 	"equnix.asia/purwabaya/internal/model"
 	"equnix.asia/purwabaya/internal/nftx"
 	"equnix.asia/purwabaya/internal/replication"
+	"equnix.asia/purwabaya/internal/sessionauth"
 )
 
 type Server struct {
-	mgr            *manager.Manager
-	repl           replication.Replicator
-	logger         *log.Logger
-	mapping        *billing.RuleMapping
-	billing        *billing.Counter
-	checkpointPath string
+	mgr                *manager.Manager
+	repl               replication.Replicator
+	logger             *log.Logger
+	mapping            *billing.RuleMapping
+	billing            *billing.Counter
+	checkpointPath     string
+	checkpointLog      *billing.CheckpointLog
+	checkpointTCP      *billing.PushConn
+	sessionKey         *sessionauth.KeyPair
+	sessionStore       *sessionauth.Store
+	sessionAuthEnabled bool
+	nodeID             int32
 }
 
 // New builds a Server. logger may be nil, in which case requests are
@@ -38,12 +52,33 @@ type Server struct {
 // loop writes to and cmdServe restores from at startup — POST
 // /billing/restore re-reads it on demand, always from this configured
 // path rather than one supplied by the caller (the HTTP API never takes
-// an arbitrary filesystem path from a request body).
-func New(mgr *manager.Manager, repl replication.Replicator, logger *log.Logger, billingCounter *billing.Counter, checkpointPath string) *Server {
+// an arbitrary filesystem path from a request body). checkpointLog and
+// checkpointTCP mirror cmdServe's own StartCheckpointLoop wiring — POST
+// /billing/checkpoint triggers a checkpoint on demand through the exact
+// same *billing.CheckpointLog and *billing.PushConn the background ticker
+// uses (the persistent TCP connection to Caraka Cloud is shared, not
+// redialed per trigger), so a manual trigger and a scheduled tick behave
+// identically. checkpointLog is nil when cmdServe couldn't open the
+// checkpoint file (checkpointing disabled for this run); checkpointTCP is
+// nil when --checkpoint-tcp-addr is empty (push disabled); either nil
+// case is handled by the callee (billing.Counter.Checkpoint), not
+// specially here. sessionKey is
+// always non-nil (cmdServe loads/generates it unconditionally).
+// sessionAuthEnabled ($PURWABAYA_SESSION_AUTH — see cmdServe, on by
+// default) is the separate toggle for whether sessionMiddleware/
+// handleNewSession actually enforce/use sessionKey against incoming
+// requests; with it false, X-Session-Id isn't required or checked at
+// all, even though the key itself exists. nodeID (see --node-id) is
+// echoed back in plain, in
+// the POST /session response (see handleNewSession) — same value
+// billing.PushConn sends as a raw 4-byte prefix on every checkpoint TCP
+// push, so the caller can correlate this node's identity without waiting
+// for its first checkpoint.
+func New(mgr *manager.Manager, repl replication.Replicator, logger *log.Logger, billingCounter *billing.Counter, checkpointPath string, checkpointLog *billing.CheckpointLog, checkpointTCP *billing.PushConn, sessionKey *sessionauth.KeyPair, sessionStore *sessionauth.Store, sessionAuthEnabled bool, nodeID int32) *Server {
 	if logger == nil {
 		logger = log.New(os.Stderr, "", log.LstdFlags)
 	}
-	s := &Server{mgr: mgr, repl: repl, logger: logger, mapping: billing.NewRuleMapping(), billing: billingCounter, checkpointPath: checkpointPath}
+	s := &Server{mgr: mgr, repl: repl, logger: logger, mapping: billing.NewRuleMapping(), billing: billingCounter, checkpointPath: checkpointPath, checkpointLog: checkpointLog, checkpointTCP: checkpointTCP, sessionKey: sessionKey, sessionStore: sessionStore, sessionAuthEnabled: sessionAuthEnabled, nodeID: nodeID}
 	s.rebuildMapping()
 	return s
 }
@@ -125,13 +160,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/assigned", s.handleGetAssignedIPs)
 	mux.HandleFunc("POST /api/v1/rate-limit", s.handleSetRateLimit)
 	mux.HandleFunc("POST /api/v1/logging", s.handleEnableLogging)
-	mux.HandleFunc("POST /api/v1/session", s.handleMintSession)
+	mux.HandleFunc("POST /api/v1/session", s.handleNewSession)
 	mux.HandleFunc("GET /api/v1/sync-status", s.handleSyncStatus)
 	mux.HandleFunc("POST /api/v1/resync", s.handleResync)
 	mux.HandleFunc("GET /api/v1/billing", s.handleGetBilling)
 	mux.HandleFunc("POST /api/v1/billing/restore", s.handleBillingRestore)
+	mux.HandleFunc("POST /api/v1/billing/checkpoint", s.handleBillingCheckpoint)
 
-	return loggingMiddleware(s.logger, sessionMiddleware(mux))
+	return loggingMiddleware(s.logger, s.sessionMiddleware(mux))
 }
 
 // replicate forwards a mutation to configured peers, unless this request
@@ -456,6 +492,30 @@ func (s *Server) handleBillingRestore(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, statusResponse(""))
 }
 
+// handleBillingCheckpoint triggers a checkpoint on demand — the exact
+// same Counter.Checkpoint call the background loop makes every
+// --checkpoint-interval tick: append a snapshot to the checkpoint log,
+// unconditionally reset every snapshotted assignment's kernel egress
+// counter to zero, then, if --checkpoint-tcp-addr is set, push everything
+// currently pending in the checkpoint file there over the persistent TCP
+// connection (see billing.PushConn.Push) — on success the file is
+// cleared, on failure it's left alone and retried alongside the next
+// tick. Exists so a manual
+// trigger doesn't require waiting out the full interval. Returns
+// ERR_INTERNAL if checkpointing is disabled for this run (the checkpoint
+// file couldn't be opened at startup — see cmdServe).
+func (s *Server) handleBillingCheckpoint(w http.ResponseWriter, r *http.Request) {
+	if s.checkpointLog == nil {
+		writeErrorCode(w, http.StatusInternalServerError, "ERR_INTERNAL", "checkpointing is disabled for this run")
+		return
+	}
+	if err := s.billing.Checkpoint(s.checkpointLog, s.checkpointTCP); err != nil {
+		writeErrorCode(w, http.StatusInternalServerError, "ERR_INTERNAL", "checkpoint: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, statusResponse(""))
+}
+
 // --- Rate limiting & logging ---
 
 type rateLimitRequest struct {
@@ -509,17 +569,95 @@ func (s *Server) handleEnableLogging(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, statusResponse(dryRunPath))
 }
 
-// --- Session (FR-19) ---
+// --- Session (FR-19, extended by internal/sessionauth when
+// $PURWABAYA_SESSION_AUTH is set — see cmdServe) ---
 
-// handleMintSession is a convenience generator only — per FR-18/§9 there is
-// no identity behind a session id, so a random opaque token is sufficient.
-func (s *Server) handleMintSession(w http.ResponseWriter, r *http.Request) {
-	var buf [16]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		writeErrorCode(w, http.StatusInternalServerError, "ERR_INTERNAL", "generate session id: "+err.Error())
+type newSessionRequest struct {
+	EncryptedSession string `json:"encrypted_session"`
+}
+
+// sessionPayload is the JSON plaintext underneath encrypted_session once
+// RSA-OAEP decrypted. json tags match the real Caraka Cloud client's wire
+// format (snake_case: session_id) — encoding/json's default field-name
+// matching is case-insensitive but not underscore-insensitive, so
+// without this tag a snake_case payload silently decodes to an empty
+// SessionID instead of erroring, which then fails the "empty SessionID"
+// check below with no hint that the real problem was field naming.
+type sessionPayload struct {
+	SessionID string `json:"session_id"`
+}
+
+// handleNewSession behaves differently depending on whether session
+// auth is enabled (s.sessionAuthEnabled):
+//
+//   - Disabled (default): a convenience generator only — per FR-18/§9
+//     there is no identity behind a session id in this mode, so a random
+//     opaque token is sufficient. No request body needed.
+//   - Enabled: the caller picks its own session id, JSON-marshals it as
+//     sessionPayload, encrypts that with purwabaya's public key
+//     (RSA-OAEP/SHA-256, obtained by whatever means — see
+//     internal/sessionauth's package doc comment), and POSTs the
+//     base64-encoded ciphertext as encrypted_session. purwabaya decrypts
+//     it with the matching private key and registers SessionID in
+//     s.sessionStore as valid for sessionauth.DefaultTimeout — sliding,
+//     see sessionMiddleware. The caller then presents that *same base64
+//     ciphertext* (not the plaintext id) via the ordinary X-Session-Id
+//     header on every subsequent request; sessionMiddleware decrypts it
+//     again each time rather than trusting a plaintext value straight
+//     off the wire.
+func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
+	if !s.sessionAuthEnabled {
+		var buf [16]byte
+		if _, err := rand.Read(buf[:]); err != nil {
+			writeErrorCode(w, http.StatusInternalServerError, "ERR_INTERNAL", "generate session id: "+err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]string{"session_id": "sess-" + hex.EncodeToString(buf[:])})
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"session_id": "sess-" + hex.EncodeToString(buf[:])})
+
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeErrorCode(w, http.StatusBadRequest, "ERR_BAD_JSON", "read request body: "+err.Error())
+		return
+	}
+	r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(body))
+
+	var req newSessionRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.EncryptedSession == "" {
+		writeErrorCode(w, http.StatusBadRequest, "ERR_INVALID_PARAM", "encrypted_session is required")
+		return
+	}
+	ciphertext, err := base64.StdEncoding.DecodeString(req.EncryptedSession)
+	if err != nil {
+		writeErrorCode(w, http.StatusBadRequest, "ERR_INVALID_PARAM", "encrypted_session: invalid base64: "+err.Error())
+		return
+	}
+	plaintext, err := s.sessionKey.Decrypt(ciphertext)
+	if err != nil {
+		writeErrorCode(w, http.StatusBadRequest, "ERR_INVALID_PARAM", "encrypted_session: "+err.Error())
+		return
+	}
+	var payload sessionPayload
+	if err := json.Unmarshal(plaintext, &payload); err != nil {
+		writeErrorCode(w, http.StatusBadRequest, "ERR_INVALID_PARAM", "encrypted_session: decrypted payload is not valid JSON: "+err.Error())
+		return
+	}
+	if payload.SessionID == "" {
+		writeErrorCode(w, http.StatusBadRequest, "ERR_INVALID_PARAM", "encrypted_session: decrypted payload has an empty SessionID")
+		return
+	}
+	resp := statusResponse("")
+	// Echo NodeID back in plain so the caller can confirm this node's
+	// identity right away instead of waiting for the first checkpoint
+	// push to see NodeID show up.
+	resp["node_id"] = s.nodeID
+	s.sessionStore.Add(payload.SessionID)
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 // --- Replication status (FR-22) ---

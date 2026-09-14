@@ -1,3 +1,6 @@
 /purwabaya
 /.smoke-purwabaya
+/dumpcheckpoint
 *.log
+*.pem
+/dev_deploy.sh
