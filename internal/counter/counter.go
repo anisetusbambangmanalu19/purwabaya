@@ -22,14 +22,14 @@ const DefaultInterval = 60 * time.Second
 
 // Record is one line of output in the JSONL file.
 type Record struct {
-	Timestamp time.Time             `json:"timestamp"`
-	Counters  map[string]IPSnapshot `json:"counters"`
+	Timestamp time.Time
+	Counters  map[string]IPSnapshot
 }
 
 // IPSnapshot is the counter data for one public IP.
 type IPSnapshot struct {
-	Packets uint64 `json:"packets"`
-	Bytes   uint64 `json:"bytes"`
+	Packets uint64
+	Bytes   uint64
 }
 
 // Config holds the collector configuration.
