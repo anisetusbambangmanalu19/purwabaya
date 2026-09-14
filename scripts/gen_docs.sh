@@ -21,6 +21,7 @@ declare -A PACKAGES=(
   [auditlog]="equnix.asia/purwabaya/internal/auditlog"
   [billing]="equnix.asia/purwabaya/internal/billing"
   [pipelog]="equnix.asia/purwabaya/internal/pipelog"
+  [sessionauth]="equnix.asia/purwabaya/internal/sessionauth"
 )
 
 INDEX="$OUT_DIR/README.md"
@@ -43,6 +44,32 @@ for name in "${!PACKAGES[@]}"; do
     echo '```'
   } > "$out"
   echo "- [$pkg]($name.md)" >> "$INDEX"
+  echo "wrote $out"
+done
+
+# cmd/purwabaya-gui is its own Go module (see CLAUDE.md's
+# "cmd/purwabaya-gui" section for why) -- `go doc` can't resolve its
+# packages from the root module's context, so this loop runs inside that
+# module's own directory instead of using PACKAGES above.
+GUI_DIR="$ROOT_DIR/cmd/purwabaya-gui"
+declare -A GUI_PACKAGES=(
+  [gui-main]="."
+  [gui-client]="./internal/client"
+  [gui-session]="./internal/session"
+  [gui-ui]="./internal/ui"
+)
+for name in "${!GUI_PACKAGES[@]}"; do
+  pkg="${GUI_PACKAGES[$name]}"
+  label="cmd/purwabaya-gui${pkg#.}"
+  out="$OUT_DIR/$name.md"
+  {
+    echo "# $label"
+    echo
+    echo '```text'
+    (cd "$GUI_DIR" && go doc -all "$pkg")
+    echo '```'
+  } > "$out"
+  echo "- [$label]($name.md)" >> "$INDEX"
   echo "wrote $out"
 done
 

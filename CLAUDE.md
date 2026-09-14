@@ -5,13 +5,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 purwabaya: public-IP NAT + per-public-IP firewall gateway on Linux nftables. CLI +
-HTTP JSON API for an external orchestrator ("Caraka Cloud"). Zero external Go
-deps (pure stdlib), module `equnix.asia/purwabaya`, Go 1.25+.
+HTTP JSON API for an external orchestrator ("Caraka Cloud"), plus an optional
+desktop GUI (`cmd/purwabaya-gui`). The root module (`equnix.asia/purwabaya`)
+is zero external Go deps (pure stdlib), Go 1.25+; `cmd/purwabaya-gui` is
+a deliberate, isolated exception — see its own section below.
 
 ## Commands
 
 ```sh
 make build       # -> ./purwabaya
+make build-gui   # -> ./purwabaya-gui (see "cmd/purwabaya-gui" below)
 make test        # unit-level, skips anything needing root
 make test-root   # full suite incl. real-kernel integration tests (sudo)
 make smoke       # end-to-end acceptance test (build + scripts/smoke_test.sh, sudo)
@@ -132,6 +135,33 @@ Package responsibilities:
   kept dangling for a while, then deleted outright at explicit request —
   don't reintroduce an HTTP push path without being asked.
 - `cmd/purwabaya` — CLI entrypoint, one subcommand per HTTP endpoint.
+
+### cmd/purwabaya-gui
+
+A [Fyne](https://fyne.io) desktop GUI over the assignment/ACL subset of
+the HTTP API (assign/deassign, whitelist/blacklist, `/assigned`,
+rate-limit, logging) — deliberately **not** billing/replication/sync,
+those are Caraka Cloud's job. It is its **own Go module** (own
+`go.mod`/`go.sum` at `cmd/purwabaya-gui/`), the one place in this repo a
+non-stdlib dependency (Fyne, and its transitive deps) is allowed to
+live, so the root module's zero-external-Go-deps rule (see "What this
+is") stays true. This is why `go build ./...`/`make build`/`make
+test`/`make vet` at the repo root never touch it — a nested module with
+its own `go.mod` is automatically excluded from the parent module's
+build, no manual exclusion needed — and why it has its own Makefile
+target (`make build-gui`, using `go build -C cmd/purwabaya-gui`, not
+`build`'s `CGO_ENABLED=0` static-binary style: Fyne needs cgo for
+OpenGL/GLFW, and needs `pkg-config gcc libgl1-mesa-dev xorg-dev
+libxkbcommon-dev libwayland-dev` installed to compile at all).
+
+It's a pure HTTP client (`internal/client`) plus a from-scratch
+RSA-OAEP/SHA-256 client-side implementation of the session bootstrap
+(`internal/session`, mirroring `internal/sessionauth`'s server-side
+contract exactly — same PKIX/PEM public key format, same "reuse the
+encrypted ciphertext itself as X-Session-Id" scheme) — it does not, and
+cannot, import any `internal/...` package from the root module (Go's
+`internal` visibility rule blocks that across module boundaries even if
+it wanted to).
 
 ### nftables layout (see internal/nftx/render.go for exact rule text)
 

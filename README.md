@@ -31,7 +31,9 @@ Caller (CLI or HTTP) -> Manager (validation, cascade/redundancy rules)
 - Linux with `nf_tables` support, running as root / `CAP_NET_ADMIN`.
 - Go 1.25+.
 - The `nft` binary (nftables package) on `PATH`.
-- No other dependencies — the module has zero external Go packages.
+- No other dependencies — the root module has zero external Go packages
+  (the optional `cmd/purwabaya-gui` desktop GUI is a separate Go module
+  with its own dependencies — see [GUI](#gui) below).
 - `CAP_NET_RAW` too, only if you turn on the [ARP proxy](#arp-proxy)
   (`serve --arp-proxy-iface`).
 
@@ -39,6 +41,7 @@ Caller (CLI or HTTP) -> Manager (validation, cascade/redundancy rules)
 
 ```sh
 make build       # -> ./purwabaya
+make build-gui   # -> ./purwabaya-gui (desktop GUI, see "GUI" below — separate Go module)
 make test        # unit-level (skips anything needing root)
 make test-root   # full test suite, including real-kernel integration tests
 make smoke       # end-to-end acceptance test (see below)
@@ -127,6 +130,32 @@ ls /var/backups/purwabaya/
 # purwabaya-backup-20260719T021518.820404742Z.conf
 sudo nft -f /var/backups/purwabaya/purwabaya-backup-20260719T021518.820404742Z.conf   # roll back
 ```
+
+## GUI
+
+`cmd/purwabaya-gui` is a [Fyne](https://fyne.io)-based desktop front-end
+over the assignment/ACL management subset of the HTTP API below (assign/
+deassign, whitelist/blacklist, `/assigned`, rate-limit, logging) — a
+convenience for operators who'd rather click than `curl`. It's a
+**separate Go module** (its own `go.mod`/`go.sum` under
+`cmd/purwabaya-gui/`) so the root module stays zero-external-Go-deps;
+Fyne is the one dependency this repo has, and it's fully contained there.
+
+```sh
+# one-time system packages Fyne needs to compile (cgo + OpenGL/GLFW):
+sudo apt-get install -y pkg-config gcc libgl1-mesa-dev xorg-dev libxkbcommon-dev libwayland-dev
+
+make build-gui   # -> ./purwabaya-gui
+./purwabaya-gui
+```
+
+It talks to a `purwabaya serve` instance over plain HTTP — point its
+Connection tab at that server's `--addr` (plus `/api/v1`) and either grab
+an opaque session id (session auth disabled) or paste the server's public
+key + a session id of your choosing (session auth enabled, the default —
+see [Session header](#session-header) below) to bootstrap `X-Session-Id`.
+It does not touch billing, replication, or sync endpoints — those are
+Caraka Cloud's job, not an interactive operator's.
 
 ## HTTP API
 

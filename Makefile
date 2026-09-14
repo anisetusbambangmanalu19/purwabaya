@@ -1,11 +1,21 @@
-GOWORK ?= off
+GOWORK  ?= off
 BIN     := purwabaya
 PKG     := equnix.asia/purwabaya/cmd/purwabaya
+GUI_DIR := cmd/purwabaya-gui
+GUI_BIN := purwabaya-gui
 
-.PHONY: build test vet smoke clean install install-service docs
+.PHONY: build build-gui test vet smoke clean install install-service docs
 
 build:
 	CGO_ENABLED=0 GOWORK=$(GOWORK) go build -o $(BIN) $(PKG)
+
+# purwabaya-gui is its own Go module (see cmd/purwabaya-gui/go.mod) so the
+# root module stays zero-external-deps -- it pulls in Fyne, which needs
+# cgo (OpenGL/GLFW), so this can't reuse build's CGO_ENABLED=0 static
+# build. Needs system dev packages: pkg-config gcc libgl1-mesa-dev
+# xorg-dev libxkbcommon-dev libwayland-dev.
+build-gui:
+	CGO_ENABLED=1 GOWORK=$(GOWORK) go build -C $(GUI_DIR) -o $(CURDIR)/$(GUI_BIN) .
 
 test:
 	GOWORK=$(GOWORK) go test ./...
@@ -35,4 +45,4 @@ docs:
 	bash scripts/gen_docs.sh
 
 clean:
-	rm -f $(BIN) .smoke-purwabaya
+	rm -f $(BIN) $(GUI_BIN) .smoke-purwabaya
