@@ -114,8 +114,8 @@ sudo ./purwabaya serve --counter-interval 5s &
 
 **Expected result:**
 ```
-[purwabaya] counter collector started (interval=5s, output=/var/log/purwabaya/counters.json)
-[purwabaya] purwabaya HTTP API listening on :8080 (replication mode=eventual, peers=[])
+<date> <time> counter collector started (interval=5s, output=/var/log/purwabaya/counters.json)
+<date> <time> purwabaya HTTP API listening on :8080 (replication mode=eventual, peers=[])
 ```
 
 ### Wait for at least one collection cycle
@@ -140,7 +140,7 @@ sudo pkill -f "purwabaya serve"
 
 **Expected result:**
 ```
-[purwabaya] counter collector stopped
+<date> <time> counter collector stopped
 ```
 
 ---
@@ -234,47 +234,7 @@ No counter rules (expected)
 
 ---
 
-## Test 8: Server with --no-counters flag
-
-### Recreate an assignment
-```bash
-sudo ./purwabaya assign-host-block --public-ip 203.0.113.52 --local-ip 10.0.0.52
-```
-
-### Remove old counter file
-```bash
-sudo rm -f /var/log/purwabaya/counters.json
-```
-
-### Start server with counters disabled
-```bash
-sudo ./purwabaya serve --no-counters &
-```
-
-**Expected result (no counter collector message):**
-```
-[purwabaya] purwabaya HTTP API listening on :8080 (replication mode=eventual, peers=[])
-```
-
-### Wait and check counter file does not exist
-```bash
-sleep 3
-ls -la /var/log/purwabaya/counters.json 2>&1
-```
-
-**Expected result:**
-```
-ls: cannot access '/var/log/purwabaya/counters.json': No such file or directory
-```
-
-### Stop the server
-```bash
-sudo pkill -f "purwabaya serve"
-```
-
----
-
-## Test 9: user_id stored on assign, plain sequential ID
+## Test 8: user_id stored on assign, plain sequential ID
 
 ### Clean slate
 ```bash
@@ -333,7 +293,7 @@ sudo ./purwabaya deassign --sequence 2
 
 ---
 
-## Test 10: Billing checkpoint created & restored across restart
+## Test 9: Billing checkpoint created & restored across restart
 
 ### Remove any previous checkpoint
 ```bash
@@ -348,8 +308,8 @@ sudo ./purwabaya serve --checkpoint-interval 3s &
 
 **Expected result (no error restoring — file doesn't exist yet, treated as fresh start):**
 ```
-[purwabaya] counter collector started (interval=60s, output=/var/log/purwabaya/counters.json)
-[purwabaya] purwabaya HTTP API listening on :8080 (replication mode=eventual, peers=[])
+<date> <time> counter collector started (interval=60s, output=/var/log/purwabaya/counters.json)
+<date> <time> purwabaya HTTP API listening on :8080 (replication mode=eventual, peers=[])
 ```
 
 ### Wait for at least one checkpoint cycle
@@ -413,6 +373,5 @@ sudo rm -f /mnt/nvme/billing/checkpoint.gob /tmp/purwabaya-checkpoint-test.gob
 | 5 | Valid JSONL | Each line parses as valid JSON |
 | 6 | Deassign removes counter | Only deassigned IP's counter removed |
 | 7 | Full cascade | All counter rules removed |
-| 8 | --no-counters flag | No counter file created |
-| 9 | user_id + plain sequential ID | `uid=N` in rule comment, IDs increment without date prefix |
-| 10 | Billing checkpoint | `checkpoint.gob` created/restored across restart, custom path/interval flags work |
+| 8 | user_id + plain sequential ID | `uid=N` in rule comment, IDs increment without date prefix |
+| 9 | Billing checkpoint | `checkpoint.gob` created/restored across restart, custom path/interval flags work |

@@ -3,16 +3,17 @@
 ```text
 package nftx // import "equnix.asia/purwabaya/internal/nftx"
 
-Package nftx renders purwabaya's desired state (assignments, ACL entries,
-per-IP settings) into an nft(8) script, and applies it to the live ruleset via
-`nft -f -`. There is no separate database: the live kernel ruleset itself is
+Package nftx builds small nft(8) scripts for purwabaya's desired state
+(assignments, ACL entries, per-IP settings) and applies them to the live ruleset
+via `nft -f -`. There is no separate database: the live kernel ruleset itself is
 the only source of truth. App-level metadata that can't be reconstructed from
 a rule's own match/verdict expressions (ID, created_at, assignment type/proto,
 ACL action/auto-created) is packed into that rule's nft `comment` field (capped
 at 128 bytes by the kernel), and read back by LoadState via `nft -j list table`.
-Every mutation re-renders the *entire* purwabaya_nat/purwabaya_filter tables
-from scratch and reloads them atomically, so there is never partial or
-inconsistent state to reason about.
+Every mutation is a small, targeted add/insert/delete script for exactly the one
+thing changing (see incremental.go), applied atomically — there is never partial
+or inconsistent state to reason about, even though the live tables are no longer
+flushed and rebuilt from scratch on each mutation.
 
 CONSTANTS
 
@@ -23,10 +24,9 @@ const (
 
 	// EgressCounterPrefix names the per-assignment named counter object
 	// used for egress billing (dev plan Fase 1's "logic capture packet").
-	// Named counter objects survive Render's flush/rebuild of the table
-	// (verified empirically — flush table clears chain rules, not
-	// standalone objects like counters/sets), unlike an anonymous counter
-	// embedded directly in a rule.
+	// Named counter objects survive `flush table` (verified empirically —
+	// it clears chain rules, not standalone objects like counters/sets),
+	// unlike an anonymous counter embedded directly in a rule.
 	EgressCounterPrefix = "egress_"
 )
 const DefaultBackupDir = "/var/backups/purwabaya"
@@ -95,9 +95,11 @@ func DeleteTables() error
 func FindAssignmentHandle(id int32) (handle uint64, ok bool, err error)
     FindAssignmentHandle re-reads the live prerouting chain and returns the
     current nft rule handle for the DNAT rule belonging to assignment id.
-    The handle is only meaningful until the next Apply anywhere in the system
-    (a full re-render/reload reassigns handles for every rule), so callers
-    should treat it as informational rather than something to rely on for later
+    Since mutations are incremental now (see incremental.go), an unrelated
+    rule's handle is typically stable across a later Apply — only a rule that's
+    itself deleted/re-added gets a new one — but that hasn't been hardened into
+    a guarantee anywhere in this codebase, so callers should still treat the
+    returned handle as informational rather than something to rely on for later
     lookups.
 
 func ListRuleset() (string, error)
@@ -110,11 +112,13 @@ func LoadCounters() (map[string]IPCounter, error)
 
 func LoadEgressCounters() (map[int32]IPCounter, error)
     LoadEgressCounters reads the named per-assignment egress counter objects
-    (see EgressCounterPrefix in render.go) from the live filter table and
-    returns their current packet/byte totals keyed by assignment ID. Unlike
-    LoadCounters (an anonymous counter embedded in a rule, reset whenever Render
-    flushes the chain), these are named counter objects that survive a full
-    re-render — see egressCounterRule.
+    (see EgressCounterPrefix in render.go) from the live filter table
+    and returns their current packet/byte totals keyed by assignment ID.
+    Unlike LoadCounters (an anonymous counter embedded in a rule), these are
+    named counter objects that survive `flush table` — see egressCounterRule.
+    Both kinds are reset together by ResetAllCounters, the only thing that
+    flushes the whole filter table now that mutations are incremental (see
+    incremental.go) rather than a full re-render.
 
 func LoggingScript(ip string, enabled bool, rateLimitPPS, rateLimitBurst int, blacklistEntries []model.ACLEntry, h Handles) string
     LoggingScript builds the incremental script for toggling an IP's logging
@@ -143,24 +147,17 @@ func RateLimitScript(ip string, pps, burst int, loggingOn bool, h Handles) strin
     place" primitive) and insert the new one at the anchor a fresh rate-limit
     rule would use.
 
-func Render(st State) (string, error)
-    Render builds the full nft(8) script for both tables. It re-validates every
-    field that ends up embedded in the script text (IPs, ports, proto) even
-    though callers should already have validated them — this is the last line of
-    defense against script injection before the text is fed to `nft -f` as root.
-
-func ResetEgressCounter(assignmentID int32) error
-    ResetEgressCounter zeroes one assignment's named egress counter via `nft
-    reset counter` — an atomic kernel-side read-and-reset, so no traffic
-    counted right up to the reset is lost or double-counted the way a separate
-    list-then-zero would risk. The pre-reset value nft prints is discarded here;
-    callers that need it should read it via LoadEgressCounters first (e.g.
-    to checkpoint it) before resetting.
-
-    Deliberately scoped to one named counter rather than `nft reset counters
-    table ip purwabaya_filter` (which would reset every counter in the table) —
-    that table also holds the per-IP ingress counter used by internal/counter's
-    JSONL/InfluxDB output, an unrelated feature this must not disturb.
+func ResetAllCounters() error
+    ResetAllCounters zeroes every named counter object in the filter table
+    in one `nft reset counters table` command — faster than one `nft reset
+    counter` invocation per assignment for a table with many assignments,
+    at a deliberate, explicitly-accepted cost: it also resets any other
+    counter sharing that table, including the unrelated per-IP ingress counter
+    internal/counter reads for its own JSONL output. That was flagged as a real
+    behavior change (ingress byte counts will start periodically dropping back
+    to zero in sync with billing checkpoints, not stay a continuously-growing
+    lifetime total) and accepted anyway — don't revert to the scoped
+    per-assignment reset without being asked.
 
 func WhitelistScript(ip string, e model.ACLEntry, h Handles) string
     WhitelistScript builds the incremental add-script for one new (non-auto)

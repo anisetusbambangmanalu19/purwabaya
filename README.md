@@ -13,16 +13,17 @@ reads the current ruleset back (`nft -j list table`), decoding small
 metadata packed into each rule's `comment` field (ID, type, proto,
 created-at — capped at 128 bytes by the kernel, so only what can't be
 recovered from the rule's own match/verdict expressions is stored there),
-mutates that in-memory model, re-renders the *entire* desired ruleset as
-an `nft(8)` script, and reloads it atomically via `nft -f -`. See
+builds a small, targeted add/insert/delete `nft(8)` script for just that
+one mutation, and reloads it atomically via `nft -f -`. See
 [internal/nftx](internal/nftx) for the render/load engine and
 [docs/nftx.md](docs/nftx.md) for the generated package doc.
 
 ```
 Caller (CLI or HTTP) -> Manager (validation, cascade/redundancy rules)
                        -> nftx.LoadState()   (nft -j list table, read comments back)
-                       -> mutate in memory
-                       -> nftx.Render()      (build full nft(8) script)
+                       -> nftx.LoadHandles() (rule handles, for anchoring inserts/deletes)
+                       -> nftx/incremental.go (build a small add/insert/delete script
+                                                for just this one mutation)
                        -> nftx.Apply()       (nft -f -, atomic reload)
 ```
 
