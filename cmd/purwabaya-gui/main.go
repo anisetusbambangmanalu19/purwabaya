@@ -15,6 +15,7 @@ import (
 
 func main() {
 	a := app.New()
+	a.Settings().SetTheme(ui.NewTheme())
 	win := a.NewWindow("purwabaya — assignment/ACL manager")
 
 	state := ui.NewAppState()

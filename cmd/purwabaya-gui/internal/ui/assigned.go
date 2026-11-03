@@ -55,6 +55,7 @@ func flattenAssigned(summaries []client.AssignedIPSummary) []assignedRow {
 // table of every managed public IP's assignments (GET /assigned).
 func NewAssignedTab(state *AppState, win fyne.Window) fyne.CanvasObject {
 	rows := []assignedRow{}
+	count := widget.NewLabel("No managed IPs loaded")
 
 	table := widget.NewTable(
 		func() (int, int) { return len(rows) + 1, len(assignedColumns) },
@@ -94,8 +95,9 @@ func NewAssignedTab(state *AppState, win fyne.Window) fyne.CanvasObject {
 			}
 		},
 	)
-	for i := range assignedColumns {
-		table.SetColumnWidth(i, 100)
+	columnWidths := []float32{130, 95, 105, 105, 120, 105, 70, 75, 85, 85, 80}
+	for i, width := range columnWidths {
+		table.SetColumnWidth(i, width)
 	}
 
 	refresh := widget.NewButton("Refresh", func() {
@@ -105,9 +107,12 @@ func NewAssignedTab(state *AppState, win fyne.Window) fyne.CanvasObject {
 			return
 		}
 		rows = flattenAssigned(summaries)
+		count.SetText(fmt.Sprintf("%d managed IP(s), %d assignment row(s)", len(summaries), len(rows)))
 		table.Refresh()
 	})
 
-	top := container.NewHBox(widget.NewLabelWithStyle("Assigned IPs", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}), refresh)
+	summary := container.NewBorder(nil, nil, nil, refresh, count)
+	header := widget.NewCard("Assigned IPs", "Live NAT and firewall assignments", summary)
+	top := container.NewPadded(header)
 	return container.NewBorder(top, nil, nil, nil, table)
 }
